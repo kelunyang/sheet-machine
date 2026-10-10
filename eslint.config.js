@@ -8,6 +8,7 @@ const gasGlobals = {
   SpreadsheetApp: 'readonly',
   PropertiesService: 'readonly',
   HtmlService: 'readonly',
+  ContentService: 'readonly',
   Session: 'readonly',
   LockService: 'readonly',
   DriveApp: 'readonly',

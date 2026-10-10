@@ -2,6 +2,12 @@ const _ = LodashGS.load();
 const appProperties = PropertiesService.getScriptProperties();
 
 function doGet(e) {
+  // 電子紙看板饋送 ?feed=board：唯讀 JSON（ContentService），排在最前面、成立就直接 return，
+  // 不碰下面的 HtmlService 流程。boardFeed_ 自己吞掉所有例外，這裡不會丟錯
+  if(e !== undefined && e !== null && e.parameter !== undefined && e.parameter.feed === 'board') {
+    return ContentService.createTextOutput(JSON.stringify(boardFeed_(e.parameter.token)))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
   try {
     // 一定要用 createHtmlOutputFromFile（不走 template 引擎）：bundle 內含 <? 序列
     // （marked 的 regex），createTemplateFromFile().evaluate() 會把它當 scriptlet
@@ -256,6 +262,86 @@ function getQList_() {
     visible[i].createdAt = sheetCreatedAt_(visible[i].refer);
   }
   return visible;
+}
+
+// ===== 電子紙看板饋送（doGet ?feed=board&token=…） =====
+// 給外部看板（Cloudflare Worker 每 15 分鐘拉一次）的唯讀 JSON：只列「現在還能填」的問卷。
+// web app 匿名可打，所以三條線：
+// 1. 共用權杖放 ScriptProperties boardFeedToken——沒設或不足 32 字元＝端點關閉。**不自動生成**
+//    （比照不了 jwtSecret：自動生成＝端點在沒人知道的情況下被打開）
+// 2. 權杖錯／沒帶／端點關閉回應一模一樣 {ok:false}，比對走定時比較
+// 3. 輸出走白名單逐欄組新物件（boardFeedSheets_），getQList_ 物件裡的 record／refer／email
+//    一個都不帶出去——日後 getQList_ 加欄位也不會跟著漏（tests/boardFeed.test.js 鎖鍵名）
+const BOARD_FEED_MAX_SHEETS = 4; // 看板一份一個畫面輪播，再多一圈太久
+const BOARD_FEED_TOKEN_MIN_LENGTH = 32;
+
+// 定時比較：長度不同也跑完整圈，不因第一個不同的字元提早結束
+function constantTimeEquals_(given, expected) {
+  let a = typeof given === 'string' ? given : "";
+  let b = typeof expected === 'string' ? expected : "";
+  let diff = a.length ^ b.length;
+  let rounds = Math.max(a.length, b.length);
+  for(let i=0; i<rounds; i++) {
+    diff |= (i < a.length ? a.charCodeAt(i) : 0) ^ (i < b.length ? b.charCodeAt(i) : 0);
+  }
+  return diff === 0;
+}
+
+function boardFeedTokenOk_(token) {
+  let expected = appProperties.getProperty('boardFeedToken');
+  expected = expected === null ? "" : expected.toString().trim();
+  // 端點關閉時照樣跑一次比較（對空字串必不相等），三種失敗走同一條路
+  let matched = constantTimeEquals_(token, expected);
+  return expected.length >= BOARD_FEED_TOKEN_MIN_LENGTH && matched;
+}
+
+function unixSeconds_(ms) {
+  return ms > 0 && isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+
+// 看板的流程節點：定義要跟前端 src/utils/sheetFlow.js 的 buildFlowChips 一致（它是 ES module＋dayjs，
+// GAS 這邊 import 不到，所以各寫一份、由 tests/boardFeed.test.js 逐一比對 label 序列鎖住——
+// 改流程節點時兩邊一起改）。只處理進行中的問卷，所以沒有「檢視／查看結束」那一支。
+// 時間一律 Unix 秒、只有頭尾帶，樣式資訊（tone／sub）不送
+function boardFlowSteps_(sheet) {
+  let steps = [
+    { label: '開始', at: unixSeconds_(sheet.createdAt), done: true },
+    { label: '填寫', at: 0, done: false }
+  ];
+  if(Array.isArray(sheet.signatures) && sheet.signatures.length > 0) {
+    steps.push({ label: '簽名 ×' + sheet.signatures.length, at: 0, done: false });
+  }
+  steps.push({ label: '填寫結束', at: unixSeconds_(sheet.dueDate), done: false });
+  return steps;
+}
+
+// 純函數（可 vitest）：getQList_() 的陣列 → 看板要的清單。
+// 只留進行中（開放填寫且未截止）、最急的排前面、最多 BOARD_FEED_MAX_SHEETS 份
+function boardFeedSheets_(lists, now) {
+  let active = _.filter(lists, (item) => {
+    return item.writeAllowed === true && item.dueDate > 0 && now < item.dueDate;
+  });
+  return _.sortBy(active, (item) => item.dueDate).slice(0, BOARD_FEED_MAX_SHEETS).map((item) => {
+    return {
+      title: String(item.name).trim(),
+      loginTip: String(item.loginTip).trim(),
+      startAt: unixSeconds_(item.createdAt),
+      endAt: unixSeconds_(item.dueDate),
+      steps: boardFlowSteps_(item)
+    };
+  });
+}
+
+function boardFeed_(token) {
+  if(!boardFeedTokenOk_(token)) { return { ok: false }; }
+  try {
+    let now = (new Date()).getTime();
+    return { ok: true, generatedAt: unixSeconds_(now), sheets: boardFeedSheets_(getQList_(), now) };
+  } catch (err) {
+    // 細節只進 Stackdriver，對外只給代碼（堆疊可能帶試算表 ID）
+    console.error('boardFeed failed: ' + (err.stack || err));
+    return { ok: false, error: 'internal' };
+  }
 }
 
 // ===== 線上暫存 =====
@@ -3673,7 +3759,8 @@ function scriptPropertyManual_() {
     postCodeAPI: '有地址欄才要：地址查詢 API 前綴 URL',
     announcement: '選填：問卷列表頁公告（Markdown）',
     securityAlertEmail: '建議設：登入掃描警報收件信箱（未設寄觸發器擁有者）',
-    draftBackupFolderID: '要跑 rebuildDraftSpreadsheet 才要：備份資料夾 ID'
+    draftBackupFolderID: '要跑 rebuildDraftSpreadsheet 才要：備份資料夾 ID',
+    boardFeedToken: '要開電子紙看板饋送（?feed=board）才要：至少 32 字元的隨機權杖（未設＝端點關閉，不會自動生成）'
   };
 }
 
