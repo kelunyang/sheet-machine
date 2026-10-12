@@ -47,7 +47,14 @@ const referRows = [
 ];
 
 // draftEnabled：draftSheetID 有沒有設（未設＝_file 不記、驗證跳過，維持舊行為）
-function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {}) {
+// driveReadFails：模擬 Drive 偶發讀取失敗（getFileById 丟例外）；mailQuota：回條信配額
+function loadGas({
+  recordRows = [],
+  fileRows = null,
+  draftEnabled = true,
+  driveReadFails = false,
+  mailQuota = 0,
+} = {}) {
   const store = {
     jwtSecret: 'unit-test-secret',
     draftEncSecret: 'unit-test-draft-secret',
@@ -67,6 +74,10 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
   });
   let fileSheetFake = fileRows === null ? null : makeSheet(fileStore);
   const createdFiles = [];
+  // `_errors` 錯誤紀錄（2026-10-12）：第一次寫入才建分頁
+  const errorRows = [];
+  const sentMails = [];
+  let errorSheetFake = null;
   // 送出成功後 writeRecord 會清本人的邀請列（_invites），這裡沒有邀請、只要不炸即可
   const inviteSheetFake = {
     getLastRow: () => 0,
@@ -80,7 +91,13 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
       if (id === 'DRAFT_SHEET_ID') {
         return {
           getSheetByName: (name) =>
-            name === '_file' ? fileSheetFake : name === '_invites' ? inviteSheetFake : null,
+            name === '_file'
+              ? fileSheetFake
+              : name === '_invites'
+                ? inviteSheetFake
+                : name === '_errors'
+                  ? errorSheetFake
+                  : null,
           insertSheet: (name) => {
             if (name === '_file') {
               fileSheetFake = makeSheet(fileStore);
@@ -88,6 +105,10 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
             }
             if (name === '_invites') {
               return inviteSheetFake;
+            }
+            if (name === '_errors') {
+              errorSheetFake = makeSheet(errorRows);
+              return errorSheetFake;
             }
             return makeSheet([]);
           },
@@ -152,7 +173,10 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
         return file;
       },
     }),
-    getFileById: (id) => ({ getUrl: () => 'https://drive.example/view/' + id }),
+    getFileById: (id) => {
+      if (driveReadFails) throw new Error('Service error: Drive');
+      return { getUrl: () => 'https://drive.example/view/' + id };
+    },
     searchFiles: () => ({ hasNext: () => false }),
   };
   const factory = new Function(
@@ -169,7 +193,8 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
     `${source}\n;return {
       issueToken_, writeRecord_, saveFile_, deriveDraftKey_,
       latestRecordRowFor_, resolveReuseFileId_, fileLogHasUpload_, appendFileLog_,
-      REUSE_LAST_FILE_SENTINEL, FILE_HEADER, FILE_SHEET_NAME
+      REUSE_LAST_FILE_SENTINEL, FILE_HEADER, FILE_SHEET_NAME,
+      logged_, writeRecord, ERROR_HEADER
     };`
   );
   const gas = factory(
@@ -186,7 +211,7 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
     fakeSpreadsheetApp,
     fakeDriveApp,
     { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
-    { getRemainingDailyQuota: () => 0, sendEmail: () => {} },
+    { getRemainingDailyQuota: () => mailQuota, sendEmail: (...args) => sentMails.push(args) },
     { getService: () => ({ getUrl: () => 'https://script.example/exec' }) },
     { getActiveUser: () => ({ getEmail: () => '' }) },
     (() => {
@@ -199,7 +224,7 @@ function loadGas({ recordRows = [], fileRows = null, draftEnabled = true } = {})
       return { getScriptCache: () => cache };
     })()
   );
-  return { gas, recordRows, fileRows: fileStore, store, createdFiles };
+  return { gas, recordRows, fileRows: fileStore, store, createdFiles, errorRows, sentMails };
 }
 
 // 紀錄列：A 時間、B accept、C 主鍵、D 簽名、E 分組、F 起依 headers 順序
@@ -379,5 +404,130 @@ describe('writeRecord：新上傳的 fileID 驗歸屬', () => {
     const report = submit(ctx.gas, tokenFor(ctx.gas), up.fileID);
     expect(report.status).toBe(true);
     expect(ctx.recordRows[0][6]).toBe(up.fileID);
+  });
+});
+
+// 錯誤紀錄 `_errors`（2026-10-12）：被擋的送出、登入逾時、程式中斷都在 draftSheetID 試算表留一列，
+// 管理者事後才查得出「附件在、紀錄不在」是哪一種。只記欄位名稱與原因，不記填答內容
+describe('錯誤紀錄 _errors', () => {
+  it('送出被擋：記一列（問卷、功能、被擋下、明文主鍵、原因），紀錄表不寫', () => {
+    const ctx = loadGas();
+    const report = submit(ctx.gas, tokenFor(ctx.gas), 'NOT_MY_FILE');
+    expect(report.status).toBe(false);
+    expect(ctx.recordRows.length).toBe(0);
+    expect(ctx.errorRows[0]).toEqual(ctx.gas.ERROR_HEADER);
+    const row = ctx.errorRows[1];
+    expect(typeof row[0]).toBe('number'); // ms timestamp
+    expect(row.slice(1, 4)).toEqual([REFER, 'writeRecord', '被擋下']);
+    expect(row[4]).toBe('📝' + PKEY); // 主鍵落地帶 📝
+    expect(row[5]).toContain('證明文件');
+    expect(row[5]).toBe(report.errorLog.join('；'));
+  });
+
+  it('不記填答內容：格式不過的值不會出現在原因裡', () => {
+    const ctx = loadGas();
+    const report = ctx.gas.writeRecord_(
+      REFER, RECORD, tokenFor(ctx.gas), [{ id: 'num', value: 'SECRET-ANSWER' }], true, [], ''
+    );
+    expect(report.status).toBe(false);
+    expect(JSON.stringify(ctx.errorRows)).not.toContain('SECRET-ANSWER');
+  });
+
+  it('送出成功不記', () => {
+    const ctx = loadGas();
+    expect(submit(ctx.gas, tokenFor(ctx.gas), '').status).toBe(true);
+    expect(ctx.errorRows.length).toBe(0);
+  });
+
+  it('登入逾時：token 過期仍查得出是誰（驗簽章、不看效期）', () => {
+    const ctx = loadGas();
+    const expired = ctx.gas.issueToken_(REFER, PKEY, Date.now() - 2 * 60 * 60 * 1000);
+    const report = submit(ctx.gas, expired, '');
+    expect(report.tokenExpired).toBe(true);
+    expect(ctx.errorRows[1].slice(1, 5)).toEqual([REFER, 'writeRecord', '登入逾時', '📝' + PKEY]);
+  });
+
+  it('簽章不對的 token：照記，但主鍵留空（不採信偽造的內容）', () => {
+    const ctx = loadGas();
+    const forged = tokenFor(ctx.gas).replace(/\.[^.]+$/, '.AAAA');
+    expect(submit(ctx.gas, forged, '').tokenExpired).toBe(true);
+    expect(ctx.errorRows[1][3]).toBe('登入逾時');
+    expect(ctx.errorRows[1][4]).toBe('');
+  });
+
+  it('上傳被擋（類型不合）與上傳逾時也記', () => {
+    const ctx = loadGas();
+    referRows[5][1] = '圖片;image;1';
+    try {
+      const report = ctx.gas.saveFile_(REFER, RECORD, tokenFor(ctx.gas), 'doc', {
+        filename: 'a.pdf',
+        mimeType: 'application/pdf',
+        bytes: [1],
+      });
+      expect(report.status).toBe(false);
+      expect(ctx.errorRows[1].slice(1, 5)).toEqual([REFER, 'saveFile', '被擋下', '📝' + PKEY]);
+    } finally {
+      referRows[5][1] = '';
+    }
+    const expired = ctx.gas.issueToken_(REFER, PKEY, Date.now() - 2 * 60 * 60 * 1000);
+    ctx.gas.saveFile_(REFER, RECORD, expired, 'doc', { filename: 'a', mimeType: 'x', bytes: [1] });
+    expect(ctx.errorRows[2].slice(1, 4)).toEqual([REFER, 'saveFile', '登入逾時']);
+  });
+
+  it('程式中斷：logged_ 記一列後照樣往外丟；原因過長會截斷', () => {
+    const ctx = loadGas();
+    const token = tokenFor(ctx.gas);
+    expect(() =>
+      ctx.gas.logged_(
+        'writeRecord',
+        () => {
+          throw new Error('boom ' + 'x'.repeat(5000));
+        },
+        { referSSID: REFER, token: token }
+      )
+    ).toThrow(/boom/);
+    const row = ctx.errorRows[1];
+    expect(row.slice(1, 5)).toEqual([REFER, 'writeRecord', '程式中斷', '📝' + PKEY]);
+    expect(row[5]).toContain('boom');
+    expect(row[5].length).toBeLessThanOrEqual(1001);
+  });
+
+  it('沒給 ctx 的入口也記，問卷與主鍵留空', () => {
+    const ctx = loadGas();
+    expect(() =>
+      ctx.gas.logged_('getQList', () => {
+        throw new Error('x');
+      })
+    ).toThrow();
+    expect(ctx.errorRows[1].slice(1, 5)).toEqual(['', 'getQList', '程式中斷', '']);
+  });
+
+  it('draftSheetID 未設：靜默不記，回應不變', () => {
+    const ctx = loadGas({ draftEnabled: false });
+    const report = ctx.gas.writeRecord_(
+      REFER, RECORD, tokenFor(ctx.gas), [{ id: 'num', value: 'abc' }], true, [], ''
+    );
+    expect(report.status).toBe(false);
+    expect(ctx.errorRows.length).toBe(0);
+  });
+});
+
+describe('回條信的檔案連結取不到，不擋送出（2026-10-12）', () => {
+  it('Drive 讀取失敗：紀錄照寫、回條照寄，只是少了連結', () => {
+    const ctx = loadGas({ driveReadFails: true, mailQuota: 10 });
+    const up = ctx.gas.saveFile_(REFER, RECORD, tokenFor(ctx.gas), 'doc', {
+      filename: 'a.png',
+      mimeType: 'image/png',
+      bytes: [1, 2, 3],
+    });
+    const report = ctx.gas.writeRecord_(
+      REFER, RECORD, tokenFor(ctx.gas), [{ id: 'doc', value: up.fileID }], true, [], 'me@example.com'
+    );
+    expect(report.status).toBe(true);
+    expect(ctx.recordRows.length).toBe(1);
+    expect(ctx.recordRows[0][6]).toBe(up.fileID);
+    expect(ctx.sentMails.length).toBe(1);
+    expect(ctx.sentMails[0][3]).toContain('連結暫時無法取得');
+    expect(ctx.errorRows.length).toBe(0);
   });
 });

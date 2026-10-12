@@ -525,7 +525,8 @@ Phase 5 完成後，受邀者（純簽名模式）也改用 JWT session + 倒數
       斷斷續續的 loading 拼起來像同一場比賽（卸載時分數寫回 module）
 - [x] 掛載等待點（2026-07-10 迭代 2 定案五個、迭代 3 追加 sendInvite 與
       compareSheets 成**七個**）：初始 `getQList`、登入 `readRecord`（loginStatus）、
-      送出 `writeRecord`（uploadStatus）、檔案上傳 `saveFile`（FileUploadDrawer）、
+      送出 `writeRecord`（uploadStatus）、檔案上傳 `saveFile`（FileUploadDrawer；**2026-10-12 退役**：
+      檔案欄改就地上傳、進度條在題目下方，不再叫遊戲卡，見 plan/issue.md「檔案欄就地上傳」）、
       進簽名 drawer 前 authMod 的 `refreshInvites`（submitChecking）、
       發送簽名邀請 `sendInvite`（useInvites，內含上雲暫存＋寄信兩支 RPC；
       已簽名格的二段確認 drawer 期間先收遊戲卡，確認後 force 重發再重開）、

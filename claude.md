@@ -85,9 +85,9 @@ dev（`npm run dev`）由 Vite 從 node_modules 解析、不注入 import map（
 |------|------|
 | `README.md` | 對外安裝／維運入口：系統架構、雙 GAS 專案部署步驟、**ScriptProperties 完整清單（兩專案各一張表）**、loading 小遊戲換主題/關閉指引（含小人共用說明）、文件導覽。給第一次拿到專案的人看 |
 | `src/App.vue` | 主元件：狀態編排、對話框流程、GAS 呼叫 |
-| `src/components/` | UI 元件：FormField（左側狀態邊界條：細線＋頂端狀態圖示）、FieldValueSwitch（答案來源 el-segmented：預設值/你上次的/暫存/你現在填的，切了自動帶入）、SubmitDiffDrawer、DiffText、SheetCard、FormToolbar、FormStatusTags（填寫狀態 tag 群：已填過 N 次／本機備份／遠端備份，60 秒後縮成 icon）、SignatureToolbar、JwtCountdownBar、FieldTimeline、LifecycleTimeline、InviteeSignDialog、PinCodeInput、MultiSelectDrawer、FileUploadDrawer、TempTransferDrawers、ConfirmDrawer、LoadingGame（8-bit 跑步跨欄小遊戲；每次掛載隨機抽 2D 像素或 3D voxel renderer，元件本身只管模擬與狀態編排）、StatDialog、MyStatusDrawer（查詢我填答了沒，需認證的唯讀查詢）、ErrorAlert、AppFooter（版權列單一來源）——各元件職責與彈窗規範（全站零 el-dialog、drawer 方向、`.drawer-flow-title`）見 plan/struct.md「前端元件細節」 |
-| `src/composables/` | 有狀態共用邏輯：useCrypto、useGasRpc、useDraft、useInvites、useSignatures、useJwtSession、useConfirmDrawer（全站禁用 ElMessageBox）、useLoadingGame——細節見 plan/struct.md |
-| `src/utils/` | 純函數：columnRules、columnPrep、formula（計算欄運算式：jsep parse＋白名單 evaluator，Phase 30）、recordPdf（輸出 PDF 回應分類，Phase 31）、tempQueue、tempStorage、draftCipher、sentinels、fieldChips、submitDiff、markdown、multiSelect、formatters、jwt、timeline、sheetFlow、pixelSprites（側面跑者四幀＋蹲姿、正面 indicator，三個元件共用）、loadingArt（loading 遊戲的道具/尺寸/校園段寬，兩種 renderer 的單一來源）、loadingScene2d、loadingScene3d（兩個 renderer 工廠函數，無 module 層狀態）——細節見 plan/struct.md |
+| `src/components/` | UI 元件：FormField（左側狀態邊界條：細線＋頂端狀態圖示；檔案欄就地選檔上傳，下方限制說明在上傳中換成進度條——FileUploadDrawer 已退役，見 plan/issue.md）、FieldValueSwitch（答案來源 el-segmented：預設值/你上次的/暫存/你現在填的，切了自動帶入）、SubmitDiffDrawer、DiffText、SheetCard、FormToolbar、FormStatusTags（填寫狀態 tag 群：已填過 N 次／本機備份／遠端備份，60 秒後縮成 icon）、SignatureToolbar、JwtCountdownBar、FieldTimeline、LifecycleTimeline、InviteeSignDialog、PinCodeInput、MultiSelectDrawer、TempTransferDrawers、ConfirmDrawer、LoadingGame（8-bit 跑步跨欄小遊戲；每次掛載隨機抽 2D 像素或 3D voxel renderer，元件本身只管模擬與狀態編排）、StatDialog、MyStatusDrawer（查詢我填答了沒，需認證的唯讀查詢）、ErrorAlert、AppFooter（版權列單一來源）——各元件職責與彈窗規範（全站零 el-dialog、drawer 方向、`.drawer-flow-title`）見 plan/struct.md「前端元件細節」 |
+| `src/composables/` | 有狀態共用邏輯：useCrypto、useGasRpc、useDraft、useInvites、useSignatures、useJwtSession、useConfirmDrawer（全站禁用 ElMessageBox）、useLoadingGame、useFileUpload（檔案欄上傳的單例狀態，App 據 `anyUploading` 停用送出鈕）——細節見 plan/struct.md |
+| `src/utils/` | 純函數：columnRules、columnPrep、formula（計算欄運算式：jsep parse＋白名單 evaluator，Phase 30）、recordPdf（輸出 PDF 回應分類，Phase 31）、fileUpload（檔案欄設定解析與選檔檢查）、tempQueue、tempStorage、draftCipher、sentinels、fieldChips、submitDiff、markdown、multiSelect、formatters、jwt、timeline、sheetFlow、pixelSprites（側面跑者四幀＋蹲姿、正面 indicator，三個元件共用）、loadingArt（loading 遊戲的道具/尺寸/校園段寬，兩種 renderer 的單一來源）、loadingScene2d、loadingScene3d（兩個 renderer 工廠函數，無 module 層狀態）——細節見 plan/struct.md |
 | `src/theme/colors.config.js` | 主題配色單一來源（含 WCAG 實測對比度）；`vite.config.js` 的插件在建置時據此生成 `src/styles/_theme-generated.scss`（gitignored），手寫樣式層在 `src/styles/_theme.scss`，改色只改 config |
 | `src/Code.js` | Google Apps Script 後端程式（非 ES module，clasp 原樣推送） |
 | `tests/` | Vitest 單元測試（純函數；Code.js 以 stub 全域載入測試） |
@@ -296,6 +296,13 @@ formatDetector('F', 'F', column)  // format=F, type=F
   成功記 `ok`、失敗記錯誤後 rethrow；登記本身失敗只 console.error 不擋寄信）。**不記** OTP 碼/邀請碼/信件內文
   （回條內文含填寫結果，記了＝違反 Phase 20 去識別化）。**`_email` 存明文收件信箱與主鍵**，保護邊界同
   `_logins`/`_invites`＝draftSheetID 永不對外分享。舊 `emailLog` property 已退役、程式零引用，舊試算表留作歷史檔案
+- **錯誤紀錄 `_errors`（2026-10-12）**：draftSheetID 試算表的純 append 分頁（6 欄：ms／referSSID／rpc／kind／
+  pkey 明文／原因），三種 kind——`被擋下`（writeRecord／saveFile 正常回 status:false，原因＝回給使用者的 errorLog）、
+  `登入逾時`（token 過期或無效）、`程式中斷`（`logged_` 接到例外）。起因是「附件在 Drive、紀錄表沒有那一列」
+  事後查不出原因（被擋的送出後端不留痕跡、GAS 讀不到自己的執行紀錄）。一律走 `logError_`（登記失敗只
+  console.error、不影響回應；不上鎖；draftSheetID 未設靜默不記，比照 `_email`）。**不記填答內容**（errorLog 只有
+  欄位名稱＋原因——新增錯誤訊息時不要把使用者填的值串進去）；主鍵明文、保護邊界同 `_logins`。
+  `tokenPkeyForLog_` 驗簽章但不看效期，**只准拿來寫紀錄、不可當認證**
 - **遠端簽名邀請**（`_invites` 分頁存於 draftSheetID 試算表，功能與線上暫存綁定）：邀請碼（token）為 64 字元 hex，doGet 注入走 regex 白名單 + JSON.stringify 雙保險；受邀者登入走 **email OTP 二段驗證**——`requestInviteOtp(token)` 寄 6 位數一次性驗證碼到邀請列登記信箱（RPC 不收 email 參數；列上只存 `SHA-256(otp+邀請碼)` hash、10 分鐘有效、60 秒重寄節流、連錯 5 次作廢、單次使用），`inviteeLogin(token, otp)` 在 ScriptLock 內比對通過才回問卷內容並換 session JWT（帶 invite claim，`authByToken_` 一律拒絕，不能冒充填寫者打 writeRecord/暫存/邀請 RPC）；`?token=` 直連進入後前端以 `google.script.history.replace` 洗掉網址列參數（原生 history API 在 GAS 沙盒 iframe 改不了上層網址）；`submitInviteSignature`/`revokeInvite` 都在 ScriptLock 內重讀邀請列（競態防線，有測試覆蓋）；`writeRecord` 的簽名來源由 `resolveSignatureSources_` 伺服器端裁決（pending 整筆擋下、signed 用列上 fileID），前端沒有傳 fileID 的通道；簽名圖內嵌一律走 `signatureDataUrl_`（私有函數，fileID 由伺服器端查出，**絕不做成收 fileID 的 RPC**）；名詞統一：64-hex =「邀請碼」、6 位數 =「一次性驗證碼」
   - **邀請碼有效期可設定**：由 ScriptProperties 的 `inviteTtlMinutes`（**分鐘**）決定，管理者自行設定；`inviteTtlMs_()` 讀取、未設或非正整數退回預設 `INVITE_TTL_DEFAULT_MINUTES`（7 天＝10080 分）。實際到期 = `min(發出時間 + inviteTtlMinutes, 問卷截止日)`（`inviteExpireAt_`，邀請不會活過問卷截止）
   - **`_invites` 第 1 列為人類可讀表頭**（`INVITE_HEADER`，凍結）：新表由 `inviteSheet_()` 建立時自帶；此列對所有 reader **惰性**（col A/B/D 是字面字串，永不等於真實邀請碼/referSSID/主鍵值，被既有 key 過濾），故不必改掃描邏輯。**既有舊表（資料從第 1 列開始、無表頭）**用一次性 `initInviteHeader()`（Apps Script 編輯器手動跑、ScriptLock 保護、離峰執行、冪等）補上——`insertRowBefore(1)` 下移資料不刪不覆寫

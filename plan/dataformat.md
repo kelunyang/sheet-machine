@@ -13,7 +13,7 @@
 | 紀錄表單（recordSS） | 問卷列表 C 欄「新表單ID」 | 填寫結果，`writeRecord` 一次送出 append 一列 |
 
 另有 ScriptProperties：`draftSheetID`（線上暫存＋`_invites` 邀請＋`_logins` 登入稽核＋`_file` 上傳登記
-＋`_email` 寄信稽核等分頁）、`universalStorageID`（上傳檔案／簽名圖的 Drive 資料夾）、`pdfFolderID`（輸出 PDF 的
+＋`_email` 寄信稽核＋`_errors` 錯誤紀錄等分頁）、`universalStorageID`（上傳檔案／簽名圖的 Drive 資料夾）、`pdfFolderID`（輸出 PDF 的
 Drive 資料夾，Phase 31）、`jwtSecret`、`pdfNameSecret`、`systemTitle`。
 （`emailLog` property 自 Phase 25、2026-07-17 起退役——寄信紀錄改記到 `draftSheetID` 的 `_email` 分頁，舊 property 零引用。）
 暫存與邀請分頁結構見 `struct.md`，不在本文件範圍。
@@ -259,6 +259,7 @@ content 三段以 `::` 分隔：`顯示模板::運算式::小數位數`。
 | `_invites` | 遠端簽名邀請快照日誌（Phase 16） | 14 欄，見 struct.md；每格最新列勝出；D 欄主鍵前綴 `📝`（同紀錄表 C 欄） |
 | `_logins` | 登入稽核（Phase 21） | A timestamp(ms)、B referSSID、C **明文真實帳號值**（前綴 `📝`，同紀錄表 C 欄）、D 成功/失敗 |
 | `_file` | 上傳檔案登記（Phase 23） | A timestamp(ms)、B referSSID、C 上傳者**假名**(HMAC id)、D **欄位 ID**（對照表單第 1 列的 id；不記位置——插欄/搬欄會位移）、E fileID、F mimeType |
+| `_errors` | 錯誤紀錄（2026-10-12） | A timestamp(ms)、B referSSID、C rpc（哪支功能：`writeRecord`／`saveFile`／…）、D kind（`被擋下`＝正常回 status:false、`登入逾時`＝token 過期或無效、`程式中斷`＝丟例外）、E **明文主鍵**（前綴 `📝`；查不出是誰時留空）、F 原因（回給使用者的錯誤訊息或例外 stack，截斷 1000 字；**不含填答內容**）。純寫入、線上零讀取、不上鎖；離線重建時原樣複製 |
 
 `_file` 的用途是讓 writeRecord 能驗證「這個 fileID 真的是這個人在這份問卷的這一欄上傳的」——
 沒有它，後端只能原樣相信前端傳來的 fileID（Phase 23 之前的缺口）。只有 metadata，

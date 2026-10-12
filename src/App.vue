@@ -63,13 +63,16 @@
           <div class="formFooter__hint" v-if="!viewOnly && !enableModify">
             問卷目前唯讀，想修改請點上方的鎖頭 <i class="fa-solid fa-lock"></i> 按鈕解鎖
           </div>
+          <div class="formFooter__hint" v-else-if="!viewOnly && anyUploading">
+            檔案上傳中，上傳完成後才能送出，請不要關閉視窗
+          </div>
           <div class="formFooter__hint" v-else-if="!viewOnly && checkData()">
             請確認必填欄位都已填，並且不可以有格式錯誤（紅字）才可以送出喔！
           </div>
           <div class="formFooter__buttons">
-            <el-button v-if="tempFound" size="large" type="danger" v-on:click="clearTemp()">清除暫存答案（會重新載入問卷）</el-button>
-            <el-button v-else size="large" type="info" v-on:click="endView()">檢視完畢</el-button>
-            <el-button v-if="!viewOnly" size="large" type="primary" v-on:click="authMod()" :disabled="!enableModify || checkData()" :loading="submitChecking">{{ submitButtonText }}</el-button>
+            <el-button v-if="tempFound" size="large" type="danger" v-on:click="clearTemp()" :disabled="anyUploading">清除暫存答案（會重新載入問卷）</el-button>
+            <el-button v-else size="large" type="info" v-on:click="endView()" :disabled="anyUploading">檢視完畢</el-button>
+            <el-button v-if="!viewOnly" size="large" type="primary" v-on:click="authMod()" :disabled="!enableModify || checkData() || anyUploading" :loading="submitChecking">{{ submitButtonText }}</el-button>
           </div>
         </div>
       </template>
@@ -375,14 +378,6 @@
       <AppFooter />
     </el-space>
   </el-drawer>
-  <FileUploadDrawer
-    v-model:show="fileDrawer.show"
-    :column="fileDrawer.column"
-    :sheet="currentSheet"
-    :auth-token="authToken"
-    @uploaded="applyFileUpload"
-    @token-expired="handleTokenExpired"
-  />
   <MultiSelectDrawer
     v-model:show="multiDrawer.show"
     :column="multiDrawer.column"
@@ -532,7 +527,6 @@ import LifecycleTimeline from './components/LifecycleTimeline.vue';
 import ConfirmDrawer from './components/ConfirmDrawer.vue';
 import ErrorAlert from './components/ErrorAlert.vue';
 import MultiSelectDrawer from './components/MultiSelectDrawer.vue';
-import FileUploadDrawer from './components/FileUploadDrawer.vue';
 import TempTransferDrawers from './components/TempTransferDrawers.vue';
 import StatDialog from './components/StatDialog.vue';
 import RateBar from './components/RateBar.vue';
@@ -563,6 +557,7 @@ import { useDraft } from './composables/useDraft';
 import { useInvites } from './composables/useInvites';
 import { useJwtSession } from './composables/useJwtSession';
 import { useLoadingGame, beginLoading } from './composables/useLoadingGame';
+import { uploadColumnFile, anyUploading, clearUploadErrors } from './composables/useFileUpload';
 
 // ===== 基本狀態 =====
 const tempFound = ref(false);
@@ -640,7 +635,6 @@ const confirmDialog = reactive({ show: false });
 const diffDrawer = reactive({ show: false });
 const inviteCodeDialog = reactive({ show: false });
 const multiDrawer = reactive({ show: false, column: null });
-const fileDrawer = reactive({ show: false, column: null });
 
 // template refs
 const tempTransfer = ref(null); // TempTransferDrawers
@@ -784,6 +778,9 @@ const hasInviteCards = computed(() => {
 // 填寫 drawer footer 主按鈕：有簽名格的表在按鈕文案預告下一步是簽名（Phase 13，
 // el-steps 退役後「後面還有簽名」的預告搬到這裡）
 const submitButtonText = computed(() => {
+  if (anyUploading.value) {
+    return '檔案上傳中，請稍候';
+  }
   return allSignNames.value.length > 0 ? '完成填寫，前往簽名' : '送出修改';
 });
 
@@ -1160,7 +1157,7 @@ function reverseBody() {
 }
 
 async function authMod() {
-  if (submitChecking.value) {
+  if (submitChecking.value || anyUploading.value) {
     return;
   }
   let ignoreCDB = _.filter(columnDB.value, (column) => {
@@ -1492,6 +1489,7 @@ async function loginView() {
             columnDB.value = _.shuffle(columnDB.value);
           } //亂數欄位
           prepareColumnsForDisplay(columnDB.value, storedQueue);
+          clearUploadErrors(); // 上一輪留下的上傳錯誤訊息不帶進這次填寫
           loginDialog.show = false;
           loginStatus.value = false;
           googleStatus.value = undefined;
@@ -1526,7 +1524,6 @@ function handleTokenExpired() {
   signatureDialog.show = false;
   confirmDialog.show = false;
   diffDrawer.show = false;
-  fileDrawer.show = false;
   loginDialog.show = true;
   loginStatus.value = false;
   scriptError.value.message =
@@ -1630,12 +1627,60 @@ function reloadPage() {
 }
 
 // ===== 檔案上傳 =====
-function uploadFile(column) {
-  fileDrawer.column = column;
-  fileDrawer.show = true;
+// 檔案欄就地上傳（2026-10-12 起取代 FileUploadDrawer）：FormField 選到檔案就 emit 過來。
+// 上傳期間送出鈕停用（anyUploading）；刻意不叫 beginLoading——loading 遊戲卡會蓋住題目下方的進度條。
+async function uploadFile({ column, file }) {
+  const sheet = currentSheet.value;
+  if (sheet === null || authToken.value === '') {
+    return;
+  }
+  // 送出鈕文案在上傳中會暫時換掉，提示要講的是平常那顆鈕的名字
+  const submitLabel = allSignNames.value.length > 0 ? '完成填寫，前往簽名' : '送出修改';
+  const result = await uploadColumnFile({
+    column: column,
+    file: file,
+    sheet: sheet,
+    authToken: authToken.value,
+    onStart: () => {
+      ElMessage({
+        message: '「' + column.name + '」檔案上傳中，上傳完成前暫時不能送出，請不要關閉視窗',
+        duration: 5000,
+      });
+    },
+  });
+  if (result.status === 'expired') {
+    handleTokenExpired();
+  } else if (result.status === 'ok') {
+    // 上傳要好幾秒，這期間使用者可能已離開或重新載入問卷——欄位物件不在目前的 columnDB 裡
+    // 就不採用，否則 A 問卷的檔案會掛到 B 問卷同 id 的欄位上
+    if (columnDB.value.includes(column)) {
+      applyFileUpload({ columnId: column.id, fileID: result.fileID, fileURL: result.fileURL });
+      ElMessage({
+        type: 'success',
+        message:
+          '「' + column.name + '」檔案已附上。問卷還沒送出，填完請按最下方的「' + submitLabel + '」',
+        duration: 8000,
+        showClose: true,
+      });
+    } else {
+      ElMessage({
+        type: 'warning',
+        message: '檔案傳完時你已離開原本的問卷，這次上傳不會被採用，請回問卷重新選擇檔案',
+        duration: 8000,
+        showClose: true,
+      });
+    }
+  } else {
+    ElMessage({
+      type: 'error',
+      message: '「' + column.name + '」' + result.message,
+      duration: 8000,
+      showClose: true,
+    });
+  }
 }
 
-// FileUploadDrawer 上傳成功後回寫 columnDB
+// 上傳成功後回寫 columnDB
 function applyFileUpload({ columnId, fileID, fileURL }) {
   let column = _.filter(columnDB.value, (column) => {
     return column.id === columnId;

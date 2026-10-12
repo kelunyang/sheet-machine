@@ -454,6 +454,8 @@ primaryValue 落地帶 `📝` 前綴（2026-09-17，`inviteRowOf_` 加、`parseI
 ## 登入防枚舉（2026-07 Phase 21）
 
 draftSheetID 試算表除 `_draft`／`_invites` 外，Phase 21 再加 `_logins` 稽核分頁（純 append）。
+2026-10-12 再加 `_errors` 錯誤紀錄分頁（`logError_`／`appendErrorLog_`：送出或上傳被擋下、登入逾時、
+RPC 丟例外都記一列；`logged_` 第三個參數 `ctx` 帶 referSSID 與 token 讓中斷列也查得出是誰）。
 
 ### `_logins` 分頁（存於 draftSheetID 試算表）
 
@@ -571,7 +573,6 @@ sheet-machine/
 │   │   ├── DiffText.vue           # 兩段純文字逐行 diff（diff + diff2html，手機切 line-by-line）（Phase 23）
 │   │   ├── ErrorAlert.vue         # 統一的錯誤提示 alert
 │   │   ├── MultiSelectDrawer.vue  # 多選欄位的卡片式 transfer（手機適配）
-│   │   ├── FileUploadDrawer.vue   # 檔案上傳 drawer（自打 saveFile RPC）
 │   │   ├── TempTransferDrawers.vue # 匯出/匯入暫存檔 drawer
 │   │   ├── StatDialog.vue         # 填答率統計（主流程 btt 100% drawer）
 │   │   ├── RateBar.vue            # 填答率條（入口按鈕形態＋表格內唯讀形態）
@@ -690,7 +691,11 @@ sticky 條（JwtCountdownBar/FormToolbar）捲動時才能越過標題升到 y=0
   **手機（≤768px，matchMedia）自動切 line-by-line**；輸出過 DOMPurify 才 v-html（全站紅線）。
 - **ErrorAlert**：統一的錯誤提示 alert。
 - **MultiSelectDrawer**：多選欄位的自製卡片式 transfer（手機適配，已選區可排序）。
-- **FileUploadDrawer**：檔案上傳 drawer（自打 saveFile RPC）。
+- **檔案欄就地上傳**（2026-10-12，FileUploadDrawer 已退役）：FormField 內的 el-upload 選到檔案就 emit
+  `upload-file`（`{column, file}`），App 的 `uploadFile` 交給 `composables/useFileUpload.js` 打 saveFile RPC。
+  上傳狀態是 module 層單例（columnId → uploading/filename/error），不放在 column 物件上（會被暫存落地）；
+  FormField 讀自己那欄畫進度條／錯誤，App 讀 `anyUploading` 停用送出、檢視完畢、清除暫存三顆鈕。
+  設定解析與選檔檢查是純函數 `utils/fileUpload.js`。取捨見 plan/issue.md「檔案欄就地上傳」。
 - **TempTransferDrawers**：匯出/匯入暫存檔的兩個 drawer。加密金鑰＝id 假名（draftKeys.id）＋
   使用者密碼（Phase 20）；匯入解密失敗自動 fallback 舊格式金鑰（主鍵值＋密碼）再試一次，
   匯入成功以 tempStorage.saveQueue 加密存回。

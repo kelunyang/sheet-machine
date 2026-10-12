@@ -127,16 +127,43 @@
     >
       按此自動填入郵遞區號（但你得自己確認對不對）
     </el-button>
-    <el-button
-      v-show="enableModify"
-      v-if="formatDetector('F', 'F', column)"
-      class="ma1 pa2 xs12"
-      size="large"
-      type="success"
-      :disabled="isNoneDeclared"
-      v-on:click="$emit('upload-file', column)"
-      >點此上傳檔案{{ uploadBtnState }}</el-button
-    >
+    <!-- 檔案欄：就地選檔、選好自動上傳（2026-10-12 起不再開 drawer——獨立的上傳畫面加上
+         「上傳成功」會讓人以為整份問卷交出去了）。下方平常是限制說明，上傳中換成進度條 -->
+    <div v-show="enableModify" v-if="formatDetector('F', 'F', column)" class="xs12 file-field">
+      <el-upload
+        class="file-field__picker"
+        :auto-upload="false"
+        :show-file-list="false"
+        :disabled="isNoneDeclared || upload.uploading"
+        :on-change="pickFile"
+      >
+        <el-button
+          class="pa2 xs12"
+          size="large"
+          type="success"
+          :disabled="isNoneDeclared || upload.uploading"
+          :loading="upload.uploading"
+        >
+          <el-icon v-if="!upload.uploading" class="el-icon--left"
+            ><i class="fa-solid fa-paperclip"></i></el-icon
+          >{{ uploadBtnText }}
+        </el-button>
+      </el-upload>
+      <div v-if="upload.uploading" class="file-field__progress" role="status">
+        <el-progress
+          :percentage="100"
+          :indeterminate="true"
+          :duration="2"
+          :show-text="false"
+          :stroke-width="10"
+        />
+        <div class="captionWord">
+          「{{ upload.filename }}」上傳中，請不要關閉視窗（上傳完成前不能送出問卷）
+        </div>
+      </div>
+      <div v-else class="captionWord">{{ fileLimit }}</div>
+      <div v-if="upload.error !== ''" class="alertWord">{{ upload.error }}</div>
+    </div>
     <el-button
       v-show="enableModify"
       v-if="formatDetector('U', 'F', column)"
@@ -165,7 +192,12 @@
     <div v-show="enableModify" class="alertWord" v-if="column.status !== ''">
       {{ column.status }}
     </div>
-    <div v-show="enableModify" class="captionWord" v-if="column.status === ''">
+    <!-- 檔案欄的限制說明已寫在選檔鈕正下方，這裡不重複 -->
+    <div
+      v-show="enableModify"
+      class="captionWord"
+      v-if="column.status === '' && !formatDetector('F', 'F', column)"
+    >
       {{ formatHelper(column) }}
     </div>
   </el-space>
@@ -186,6 +218,8 @@ import {
 import { computeCalcColumn } from '../utils/formula';
 import { REUSE_LAST_FILE } from '../utils/sentinels';
 import { markUserInput, differsFromLast } from '../utils/fieldSources';
+import { parseFileConfig, fileLimitText } from '../utils/fileUpload';
+import { uploadStateFor } from '../composables/useFileUpload';
 import FieldValueSwitch from './FieldValueSwitch.vue';
 
 const props = defineProps({
@@ -196,7 +230,8 @@ const props = defineProps({
   enableModify: { type: Boolean, default: false },
 });
 
-defineEmits(['query-pc', 'upload-file', 'multi-select']);
+// upload-file 帶 { column, file }：選到檔案就交給 App 上傳（App 握有 token 與目前問卷）
+const emit = defineEmits(['query-pc', 'upload-file', 'multi-select']);
 
 // 計算欄（C-S）的顯示結果（Phase 30）：computeCalcColumn 永遠不丟例外，
 // 設定有誤回 { ok: false, error }——在 render 裡丟例外會整頁白畫面
@@ -221,11 +256,28 @@ const STATUS_ICON = {
 // 「與上次送出不同」：接在狀態圖示下面（只在可編輯時有意義——唯讀檢視沒有「這次要送出」這回事）
 const showDiffMark = computed(() => props.enableModify && differsFromLast(props.column));
 
-// 檔案上傳鈕三態：沿用上次（哨兵）／這次已上傳／無上傳
-const uploadBtnState = computed(() => {
-  if (props.column.value === REUSE_LAST_FILE) return '(沿用上次檔案)';
-  return props.column.value !== '' ? '(已上傳)' : '(無上傳)';
+// 檔案欄這一題的上傳狀態（單例，見 composables/useFileUpload）
+const upload = computed(() => uploadStateFor(props.column.id));
+const fileLimit = computed(
+  () => (props.column.must ? '[必填]' : '') + fileLimitText(parseFileConfig(props.column.content))
+);
+
+// 選檔鈕文案：刻意不寫「已上傳」——檔案附上了不等於問卷送出了
+const uploadBtnText = computed(() => {
+  if (upload.value.uploading) return '檔案上傳中';
+  if (props.column.value === REUSE_LAST_FILE) return '沿用上次的檔案（點此改傳新檔案）';
+  if (props.column.value !== '' && !noneDeclared(props.column)) {
+    return '已附上檔案，問卷尚未送出（點此更換檔案）';
+  }
+  return '選擇檔案';
 });
+
+// el-upload 的 on-change：選到檔案就往上交，不在這裡打 RPC
+function pickFile(uploadFile) {
+  if (uploadFile && uploadFile.raw) {
+    emit('upload-file', { column: props.column, file: uploadFile.raw });
+  }
+}
 
 // D 欄位「無資料」雙態按鈕：狀態純粹從 value 導出，不另存旗標
 const isNoneDeclared = computed(() => noneDeclared(props.column));
@@ -250,6 +302,15 @@ function validate() {
 .calc-error {
   color: var(--el-color-danger);
   cursor: help;
+}
+
+/* 檔案欄：選檔鈕撐滿寬度（el-upload 預設是 inline），下方接限制說明／進度條 */
+.file-field__picker :deep(.el-upload) {
+  display: flex;
+  width: 100%;
+}
+.file-field__progress {
+  margin-top: 6px;
 }
 
 /* 每題＝左側狀態邊界條 ＋ 右側內容。邊界條是一條細線（撐滿題高，當「這題到哪為止」的界線——
