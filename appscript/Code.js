@@ -41,11 +41,15 @@ function doGet(e) {
 }
 
 // 主要 RPC 進入點統一包一層錯誤記錄（記錄到 Stackdriver 後重拋，前端 withFailureHandler 行為不變）
-function logged_(name, fn) {
+// ctx（選填）＝{ referSSID, token }：中斷時順手記進 `_errors`（見下方「錯誤紀錄」），讓管理者不必
+// 進執行紀錄就看得到是哪份問卷、誰遇到的。沒給 ctx 的入口照記，只是那兩欄留空
+function logged_(name, fn, ctx) {
   try {
     return fn();
   } catch (err) {
     console.error(name + ' failed: ' + (err.stack || err));
+    logError_(ctx && ctx.referSSID ? ctx.referSSID : '', name, ERROR_KIND_CRASH,
+      ctx ? tokenPkeyForLog_(ctx.token) : '', (err && (err.stack || err.message || err)).toString());
     throw err;
   }
 }
@@ -957,7 +961,8 @@ function rebuildDraftSpreadsheet_() {
         if(lastRow === 0) { return; }
         let first = sheet.getRange(1, 1, 1, 1).getValues()[0][0].toString();
         totalDataRows += lastRow - ((first === DRAFT_HEADER[0] || first === INVITE_HEADER[0] ||
-          first === FILE_HEADER[0] || first === LOGIN_HEADER[0] || first === EMAIL_HEADER[0]) ? 1 : 0);
+          first === FILE_HEADER[0] || first === LOGIN_HEADER[0] || first === EMAIL_HEADER[0] ||
+          first === ERROR_HEADER[0]) ? 1 : 0);
       });
       if(totalDataRows < minRows) {
         return '未達門檻（資料 ' + totalDataRows + ' 列 < draftRebuildMinRows ' + minRows + '），未重建';
@@ -1598,6 +1603,60 @@ function appendEmailLog_(referSSID, type, subject, recipient, pkey, result, nowM
   sheet.appendRow([nowMs, referSSID, type, subject, recipient, pkeyCell_(pkey), result, quotaLeft]);
 }
 
+// ===== 錯誤紀錄 `_errors`（2026-10-12）=====
+// 起因：有人「附件在 Drive、紀錄表卻沒有那一列」，事後完全查不出是沒按送出、登入逾時、被哪一欄擋下
+// 還是程式中斷——被擋的送出只把原因回給使用者畫面，後端不留痕跡；中斷只進執行紀錄（留約 7 天、
+// 且 GAS 程式讀不到自己的執行紀錄，沒辦法定時匯出）。所以改成**出事當下自己記一列**到 draftSheetID
+// 試算表的 `_errors` 分頁，三種 kind：
+//   程式中斷 ＝ RPC 丟例外（logged_ 統一接）
+//   被擋下   ＝ writeRecord／saveFile 正常回 status:false（detail 是回給使用者的那串 errorLog）
+//   登入逾時 ＝ writeRecord／saveFile 的 token 過期或無效
+// **不記填答內容**（Phase 20 去識別化——errorLog 只有欄位名稱＋原因，沒有使用者填的值）；E 欄 pkey 為
+// **明文**（要知道是誰才能通知），保護邊界同 _logins/_email＝draftSheetID 永不對外分享。
+// 比照 _email：純 append、不上鎖、線上零讀取、draftSheetID 未設則靜默不記；登記失敗只 console.error，
+// 絕不影響原本的回應。離線重建時走「認不得的分頁原樣複製」
+const ERROR_SHEET_NAME = '_errors';
+const ERROR_HEADER = ['timestamp 發生時間(ms)', 'referSSID 問卷表ID', 'rpc 功能', 'kind 類別',
+  'pkey 關聯主鍵值(明文)', 'detail 原因'];
+const ERROR_KIND_CRASH = '程式中斷';
+const ERROR_KIND_BLOCKED = '被擋下';
+const ERROR_KIND_EXPIRED = '登入逾時';
+const ERROR_DETAIL_MAX = 1000; // 例外的 stack 可能很長，截斷（遠低於 Sheets 單格 50000 字上限）
+
+function appendErrorLog_(referSSID, rpc, kind, pkey, detail, nowMs) {
+  if(!draftEnabled_()) { return; }
+  let draftSS = SpreadsheetApp.openById(appProperties.getProperty('draftSheetID'));
+  let sheet = draftSS.getSheetByName(ERROR_SHEET_NAME);
+  if(sheet === null) {
+    sheet = draftSS.insertSheet(ERROR_SHEET_NAME);
+    sheet.appendRow(ERROR_HEADER);
+    sheet.setFrozenRows(1);
+  }
+  let text = (detail === null || detail === undefined) ? '' : detail.toString();
+  if(text.length > ERROR_DETAIL_MAX) { text = text.substring(0, ERROR_DETAIL_MAX) + '…'; }
+  sheet.appendRow([nowMs, referSSID, rpc, kind, pkeyCell_(pkey), text]);
+}
+
+// 呼叫端一律用這支：登記本身失敗（試算表開不了、配額…）只 console.error，不往外丟
+function logError_(referSSID, rpc, kind, pkey, detail) {
+  try {
+    appendErrorLog_(referSSID, rpc, kind, pkey, detail, (new Date()).getTime());
+  } catch (err) {
+    console.error('appendErrorLog failed: ' + (err.stack || err));
+  }
+}
+
+// 只給錯誤紀錄用：從 token 取主鍵，**驗簽章但不看有沒有過期**（nowMs 給 0）——過期的 token 正是
+// 「登入逾時」那一列想知道是誰的來源；簽章不對一律回空字串。**不可拿來當認證**（認證走 authByToken_）
+function tokenPkeyForLog_(token) {
+  try {
+    let claims = verifyJwt_(token, getJwtSecret_(), 0);
+    return (claims !== false && claims.pkey !== undefined && claims.pkey !== null) ? claims.pkey.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
 // 「寄信＋登記」統一入口（Phase 25）：try/catch 包 MailApp.sendEmail，成功記 ok 列、失敗記錯誤列後
 // **rethrow**（維持呼叫端原本的錯誤行為——現在 sendEmail 拋錯＝整個 RPC 炸掉）；登記本身失敗只
 // console.error 絕不擋寄信/不擋原流程（比照 appendFileLog_ 呼叫端）。args 為 MailApp.sendEmail 的原參數
@@ -1864,6 +1923,9 @@ function readRecord_(referSSID, recordSSID, auth) {
                 if(/C/.test(column.type)) {
                   if(/F/.test(column.format)) {
                     let imgContent = userRows[0][column.pos].toString().trim()
+                    // 先歸零：名冊有填檔名、資料夾卻找不到檔時，savedContent 不能留 undefined
+                    // （前端只認 "" 為「沒有檔案」，undefined 會長出一個點不開的連結）
+                    column.savedContent = "";
                     if(imgContent !== "") {
                       let storageID = column.content === "" ? appProperties.getProperty('universalStorageID') : column.content;
                       let files = DriveApp.searchFiles('parents in "'+ storageID +'" and title contains "' + imgContent + '"');
@@ -1871,8 +1933,6 @@ function readRecord_(referSSID, recordSSID, auth) {
                         let file = files.next();
                         column.savedContent = file.getUrl();
                       }
-                    } else {
-                      column.savedContent = "";
                     }
                   } else if(/T/.test(column.format)) {
                     column.savedContent = userRows[0][column.pos].toString();
@@ -2212,13 +2272,15 @@ function resolveReuseFileId_(userRecord, pos) {
 }
 
 function writeRecord(referSSID, recordSSID, token, record, accept, signatures, email) {
-  return logged_('writeRecord', () => writeRecord_(referSSID, recordSSID, token, record, accept, signatures, email));
+  return logged_('writeRecord', () => writeRecord_(referSSID, recordSSID, token, record, accept, signatures, email),
+    { referSSID: referSSID, token: token });
 }
 
 function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, email) {
   let writeTick = new Date();
   let claims = authByToken_(referSSID, token);
   if(claims === false) {
+    logError_(referSSID, 'writeRecord', ERROR_KIND_EXPIRED, tokenPkeyForLog_(token), '登入逾時或憑證無效，送出未寫入');
     return {
       status: false,
       tokenExpired: true,
@@ -2603,8 +2665,15 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
                 if(/F/.test(headers[i].type)) {
                   if(/F/.test(headers[i].format)) {
                     if(headers[i].value !== "") {
-                      let file = DriveApp.getFileById(headers[i].value.toString());
-                      csvOutput += headers[i].name + " ： " + file.getUrl() + "\n";
+                      // 這裡還沒寫進紀錄表：Drive 偶發讀取失敗若往外丟，整筆送出就沒了（檔案已上傳、
+                      // 紀錄卻不見）。連結只是回條信的內容，取不到就少一行，不擋送出（2026-10-12）
+                      try {
+                        let file = DriveApp.getFileById(headers[i].value.toString());
+                        csvOutput += headers[i].name + " ： " + file.getUrl() + "\n";
+                      } catch (err) {
+                        console.error('writeRecord receipt file link failed: ' + (err.stack || err));
+                        csvOutput += headers[i].name + " ： 已收到檔案（連結暫時無法取得）\n";
+                      }
                     } else {
                       csvOutput += headers[i].name + " ： 無檔案\n";
                     }
@@ -2696,6 +2765,11 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
       errorLog.push("你原本可以填這張表嗎？");
     }
   }
+  // 沒寫進紀錄表＝被擋下：原因只回給使用者畫面的話，管理者事後無從查起（見上方「錯誤紀錄」）
+  if(!result) {
+    logError_(referSSID, 'writeRecord', ERROR_KIND_BLOCKED, claims.pkey,
+      errorLog.length > 0 ? errorLog.join('；') : '未寫入紀錄表（沒有錯誤訊息）');
+  }
   return {
     status: result,
     errorLog: errorLog,
@@ -2708,13 +2782,15 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
 }
 
 function saveFile(referSSID, recordSSID, token, columnID, fileObj) {
-  return logged_('saveFile', () => saveFile_(referSSID, recordSSID, token, columnID, fileObj));
+  return logged_('saveFile', () => saveFile_(referSSID, recordSSID, token, columnID, fileObj),
+    { referSSID: referSSID, token: token });
 }
 
 function saveFile_(referSSID, recordSSID, token, columnID, fileObj) {
   // 舊版沒驗身分就允許上傳 Drive，token 化時順手補上這層
   let claims = authByToken_(referSSID, token);
   if(claims === false) {
+    logError_(referSSID, 'saveFile', ERROR_KIND_EXPIRED, tokenPkeyForLog_(token), '登入逾時或憑證無效，檔案未上傳');
     return {
       status: false,
       tokenExpired: true,
@@ -2808,6 +2884,10 @@ function saveFile_(referSSID, recordSSID, token, columnID, fileObj) {
     }
   } else {
     errorLog.push("你原本可以填這張表嗎？");
+  }
+  if(!proceedWrite) {
+    logError_(referSSID, 'saveFile', ERROR_KIND_BLOCKED, claims.pkey,
+      errorLog.length > 0 ? errorLog.join('；') : '檔案未上傳（沒有錯誤訊息）');
   }
   return {
     status: proceedWrite,
