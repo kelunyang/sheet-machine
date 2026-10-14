@@ -45,7 +45,7 @@
       {{ column.savedContent }}
     </div>
     <div v-if="formatDetector('F', 'C', column)" class="xs12 breakword">
-      <el-link v-if="column.savedContent !== ''" :href="column.savedContent" target="_blank">
+      <el-link v-if="column.savedContent" :href="column.savedContent" target="_blank">
         <el-icon><i class="fa-solid fa-eye"></i></el-icon>系統提供的檔案（點擊開啟新分頁）
       </el-link>
       <span v-else class="captionWord">（系統沒有提供你對應的檔案）</span>

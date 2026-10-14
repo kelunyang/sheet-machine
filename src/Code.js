@@ -1923,6 +1923,9 @@ function readRecord_(referSSID, recordSSID, auth) {
                 if(/C/.test(column.type)) {
                   if(/F/.test(column.format)) {
                     let imgContent = userRows[0][column.pos].toString().trim()
+                    // 先歸零：名冊有填檔名、資料夾卻找不到檔時，savedContent 不能留 undefined
+                    // （前端只認 "" 為「沒有檔案」，undefined 會長出一個點不開的連結）
+                    column.savedContent = "";
                     if(imgContent !== "") {
                       let storageID = column.content === "" ? appProperties.getProperty('universalStorageID') : column.content;
                       let files = DriveApp.searchFiles('parents in "'+ storageID +'" and title contains "' + imgContent + '"');
@@ -1930,8 +1933,6 @@ function readRecord_(referSSID, recordSSID, auth) {
                         let file = files.next();
                         column.savedContent = file.getUrl();
                       }
-                    } else {
-                      column.savedContent = "";
                     }
                   } else if(/T/.test(column.format)) {
                     column.savedContent = userRows[0][column.pos].toString();
