@@ -6,7 +6,7 @@
     style="display: none"
     @change="onFileSelected"
   />
-  <el-drawer v-model="exportDrawer.show" title="匯出暫存答案" direction="btt" size="100%" :with-header="false" body-class="drawer-flow-body">
+  <el-drawer :close-on-press-escape="false" v-model="exportDrawer.show" title="匯出暫存答案" direction="btt" size="100%" :with-header="false" body-class="drawer-flow-body">
     <div class="drawer-flow-title">
       <span>匯出暫存答案</span>
       <el-button text circle aria-label="關閉" @click="exportDrawer.show = false">
@@ -50,7 +50,7 @@
       </el-button>
     </el-space>
   </el-drawer>
-  <el-drawer v-model="importDrawer.show" title="匯入暫存答案" direction="btt" size="100%" :with-header="false" body-class="drawer-flow-body">
+  <el-drawer :close-on-press-escape="false" v-model="importDrawer.show" title="匯入暫存答案" direction="btt" size="100%" :with-header="false" body-class="drawer-flow-body">
     <div class="drawer-flow-title">
       <span>匯入暫存答案</span>
       <el-button text circle aria-label="關閉" @click="importDrawer.show = false">

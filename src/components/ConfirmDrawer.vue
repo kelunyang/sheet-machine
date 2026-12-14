@@ -1,5 +1,5 @@
 <template>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="state.show"
     direction="ttb"
     :size="state.size"

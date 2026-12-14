@@ -1,5 +1,5 @@
 <template>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="show"
     direction="btt"
     size="100%"

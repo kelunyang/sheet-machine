@@ -1,5 +1,5 @@
 <template>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="columnDialog.show"
     direction="btt"
     size="100%"
@@ -77,7 +77,7 @@
         </div>
       </template>
   </el-drawer>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     :with-header="false"
     body-class="drawer-flow-body"
     v-model="sheetsDialog.show"
@@ -117,7 +117,7 @@
       <AppFooter />
     </el-space>
   </el-drawer>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     :with-header="false"
     body-class="drawer-flow-body"
     v-model="signatureDialog.show"
@@ -250,7 +250,7 @@
       </div>
     </template>
   </el-drawer>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     :with-header="false"
     body-class="drawer-flow-body"
     v-model="loginDialog.show"
@@ -389,7 +389,7 @@
     @confirm="proceedAfterDiff"
     @back="reverseBody"
   />
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="confirmDialog.show"
     title="確定要送出了嗎？"
     direction="ttb"
@@ -422,7 +422,7 @@
       <el-button class="ma1 pa2 xs12" size="large" type="primary" v-on:click="reverseBody()" v-if="!uploadStatus">剛剛輸入的有誤，回去修改</el-button>
     </el-space>
   </el-drawer>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="inviteCodeDialog.show"
     title="我有簽名邀請碼（我只是簽名者之一）"
     direction="ttb"

@@ -1,5 +1,5 @@
 <template>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="show"
     title="查詢我填答了沒"
     direction="btt"

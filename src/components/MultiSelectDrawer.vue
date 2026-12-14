@@ -1,5 +1,5 @@
 <template>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="show"
     title="你正在處理多選欄位"
     direction="btt"

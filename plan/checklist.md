@@ -22,6 +22,11 @@
   會顯示豆腐框——這是 FA CDN 方案的唯一風險，見 plan/issue.md「圖示走 FontAwesome CDN」）。
 - 不准在模板/字串放 emoji 當圖示（既有 📝 資料標記、pixelSprites 例外不動）。
 
+## 2.5 drawer 一律關掉 ESC
+
+- 每個 `<el-drawer` 都要帶 `:close-on-press-escape="false"`。檢查：
+  `grep -rn "<el-drawer" src | grep -v 'close-on-press-escape="false"'` 要沒有輸出。原因見 plan/issue.md。
+
 ## 3. 建置與品質關卡
 
 - `npm run lint`（含 `vue/no-undef-properties`——改過模板一定要跑）。

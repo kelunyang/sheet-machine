@@ -1,5 +1,5 @@
 <template>
-  <el-drawer
+  <el-drawer :close-on-press-escape="false"
     v-model="dialog.show"
     :show-close="false"
     title="填答率統計"
