@@ -303,6 +303,12 @@ formatDetector('F', 'F', column)  // format=F, type=F
   console.error、不影響回應；不上鎖；draftSheetID 未設靜默不記，比照 `_email`）。**不記填答內容**（errorLog 只有
   欄位名稱＋原因——新增錯誤訊息時不要把使用者填的值串進去）；主鍵明文、保護邊界同 `_logins`。
   `tokenPkeyForLog_` 驗簽章但不看效期，**只准拿來寫紀錄、不可當認證**
+- **號碼欄／連鎖問卷（Phase 33，2026-12-14）**：對照表單 type C＋format K。content 空白＝**發號欄**（送出成功時發
+  `MMDD-流水號`，每天從 1 開始，同一份問卷同一人只發一次、不回收）；content＝另一份問卷 referSSID＝**帶入欄**，
+  **沒號碼的人連登入都擋**（`readRecord_` 在身分驗證通過之後才查，查不到不計入連錯次數）、送出時再擋一次。
+  號碼存 draftSheetID 的 **`_tickets`** 分頁（純 append、ScriptLock 內發號、明文主鍵帶 📝，保護邊界同 `_logins`），
+  draftSheetID 未設＝發號擋下送出（號碼機不靜默降級）。**C-K 是唯一會寫進紀錄表的 C 欄**（值由伺服器產生、前端值一律不理），
+  新增「C 欄不落地」相關程式時要記得這個例外（見 plan/issue.md）
 - **遠端簽名邀請**（`_invites` 分頁存於 draftSheetID 試算表，功能與線上暫存綁定）：邀請碼（token）為 64 字元 hex，doGet 注入走 regex 白名單 + JSON.stringify 雙保險；受邀者登入走 **email OTP 二段驗證**——`requestInviteOtp(token)` 寄 6 位數一次性驗證碼到邀請列登記信箱（RPC 不收 email 參數；列上只存 `SHA-256(otp+邀請碼)` hash、10 分鐘有效、60 秒重寄節流、連錯 5 次作廢、單次使用），`inviteeLogin(token, otp)` 在 ScriptLock 內比對通過才回問卷內容並換 session JWT（帶 invite claim，`authByToken_` 一律拒絕，不能冒充填寫者打 writeRecord/暫存/邀請 RPC）；`?token=` 直連進入後前端以 `google.script.history.replace` 洗掉網址列參數（原生 history API 在 GAS 沙盒 iframe 改不了上層網址）；`submitInviteSignature`/`revokeInvite` 都在 ScriptLock 內重讀邀請列（競態防線，有測試覆蓋）；`writeRecord` 的簽名來源由 `resolveSignatureSources_` 伺服器端裁決（pending 整筆擋下、signed 用列上 fileID），前端沒有傳 fileID 的通道；簽名圖內嵌一律走 `signatureDataUrl_`（私有函數，fileID 由伺服器端查出，**絕不做成收 fileID 的 RPC**）；名詞統一：64-hex =「邀請碼」、6 位數 =「一次性驗證碼」
   - **邀請碼有效期可設定**：由 ScriptProperties 的 `inviteTtlMinutes`（**分鐘**）決定，管理者自行設定；`inviteTtlMs_()` 讀取、未設或非正整數退回預設 `INVITE_TTL_DEFAULT_MINUTES`（7 天＝10080 分）。實際到期 = `min(發出時間 + inviteTtlMinutes, 問卷截止日)`（`inviteExpireAt_`，邀請不會活過問卷截止）
   - **`_invites` 第 1 列為人類可讀表頭**（`INVITE_HEADER`，凍結）：新表由 `inviteSheet_()` 建立時自帶；此列對所有 reader **惰性**（col A/B/D 是字面字串，永不等於真實邀請碼/referSSID/主鍵值，被既有 key 過濾），故不必改掃描邏輯。**既有舊表（資料從第 1 列開始、無表頭）**用一次性 `initInviteHeader()`（Apps Script 編輯器手動跑、ScriptLock 保護、離峰執行、冪等）補上——`insertRowBefore(1)` 下移資料不刪不覆寫

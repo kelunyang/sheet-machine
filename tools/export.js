@@ -554,7 +554,9 @@ function injectRefer(key, ctx, row) { //根據簽名挪移位置，然後把檔�
     if(referRow !== undefined) {
       for(let i=0; i<ctx.headers.length; i++) {
         let h = ctx.headers[i];
-        if(!/F/.test(h.type)) {
+        // 號碼欄（C-K，Phase 33）是唯一會寫進紀錄表的 C 欄，名冊上沒有它的值：保留紀錄上的號碼，
+        // 不拿名冊（空白）蓋掉
+        if(!/F/.test(h.type) && !(/C/.test(h.type) && /K/.test(h.format))) {
           // 主鍵欄（type P）不論 format 一律帶 📝：學校代碼這類 P-T 欄是 011310，不帶的話
           // 這次輸出的 setValues 會把它吃成 11310（與 C 欄主鍵同一條規則）
           let marked = /L|N|M|P|G/.test(h.format) || /P/.test(h.type);
@@ -1165,6 +1167,7 @@ function runFullCheck_(row) {
     report.warnings = report.warnings.concat(referReport.warnings);
     checkRecordAlignment_(row[2].toString().trim(), referSS, report);
     checkPdfTemplate_(row, referSS, report);
+    checkTicketSources_(row, referSS, SpreadsheetApp.getActiveSpreadsheet().getSheets()[0].getDataRange().getValues(), report);
   }
   return report;
 }
@@ -1477,7 +1480,7 @@ const LEGAL_FORMATS_ = {
   "A": ["T", "N", "I", "M", "E", "P", "L", "S"],
   "P": ["I", "G", "N", "T", "E", "M"],
   "G": ["G", "N"],
-  "C": ["T", "M", "S", "F"]
+  "C": ["T", "M", "S", "F", "K"]
 };
 
 // 對照表單本體檢查：meta 八列＋名冊。回傳 {errors, warnings}
@@ -1536,8 +1539,39 @@ function checkReferFormat_(referSS) {
       report.warnings.push("群組「" + name + "」只有一個欄位，「不得全空」的群組檢查等於單欄必填，確認是否漏編其他欄");
     }
   });
+  // 號碼欄（Phase 33）：一份問卷只能有一個發號欄（號碼跟著「問卷＋人」，兩個發號欄會拿到同一個號碼，沒有意義）
+  let ticketColumns = _.filter(activeColumns, (column) => { return column.type === "C" && column.format === "K"; });
+  let issuing = _.filter(ticketColumns, (column) => { return column.content === ""; });
+  if (issuing.length > 1) {
+    report.errors.push("號碼欄（C-K、content 空白）有 " + issuing.length + " 個，一份問卷只能有一個發號欄");
+  }
+  if (ticketColumns.length > 0) {
+    report.warnings.push("這份問卷有號碼欄：web app 的 ScriptProperties 必須設 draftSheetID，否則發號欄整筆擋下送出、帶入欄的問卷沒有人能登入");
+  }
   checkRoster_(referArr, pkeyColumns, report);
   return report;
+}
+
+// 號碼欄的帶入來源（Phase 33）：content 指的問卷要在問卷列表裡、而且不能是自己。
+// 要讀問卷列表，所以只在完整檢查（runFullCheck_）跑，不放進只看對照表單的 checkReferFormat_
+function checkTicketSources_(row, referSS, listArr, report) {
+  let referArr = referSS.getSheets()[0].getDataRange().getValues();
+  if (referArr.length < 6) { return; }
+  let selfRefer = row[1].toString().trim();
+  let knownRefers = _.map(listArr, (listRow) => { return listRow[1].toString().trim(); });
+  for (let i = 0; i < referArr[0].length; i++) {
+    if (referArr[2][i].toString().trim() !== "C" || referArr[3][i].toString().trim() !== "K") { continue; }
+    let source = referArr[5][i].toString().trim();
+    if (source === "") { continue; }
+    let label = columnLetter_(i) + " 欄（" + referArr[0][i].toString().trim() + "）";
+    if (source === selfRefer) {
+      report.errors.push(label + "號碼欄帶入的是自己這份問卷；要在這份問卷發號，content 請留空");
+    } else if (knownRefers.indexOf(source) === -1) {
+      report.errors.push(label + "號碼欄帶入的問卷（" + source + "）不在問卷列表裡：沒有人拿得到號碼，這份問卷會沒有人能登入");
+    } else {
+      report.warnings.push(label + "號碼欄從另一份問卷帶入號碼：兩份問卷的名冊要用同一種主鍵（例如都用身分證字號），否則對不上同一個人、全部登入不了");
+    }
+  }
 }
 
 // 單一欄位的 meta 檢查
@@ -1707,6 +1741,14 @@ function checkContent_(column, allIds, label, report) {
   let type = column.type;
   let format = column.format;
   if (type === "C") {
+    // 號碼欄（Phase 33）：content 空白＝發號欄；有值＝帶入欄，必須是另一份問卷的對照表單 ID
+    // （存不存在於問卷列表由 checkTicketSources_ 在完整檢查時查）
+    if (format === "K") {
+      if (content !== "" && !/^[-\w]{25,}$/.test(content)) {
+        report.errors.push(label + "號碼欄的 content 只能空白（這份問卷送出時發號）或填另一份問卷的對照表單 ID（帶入那份的號碼），現在的「" + content + "」兩者都不是");
+      }
+      return;
+    }
     if (format === "S") {
       if (content === "") {
         report.errors.push(label + "計算欄（C-S）content 是空的，不知道要加總哪些欄位");

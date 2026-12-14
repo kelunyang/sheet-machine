@@ -50,6 +50,11 @@
       </el-link>
       <span v-else class="captionWord">（系統沒有提供你對應的檔案）</span>
     </div>
+    <!-- 號碼欄（C-K，Phase 33）：號碼由系統在送出時發（或從前一份問卷帶入），這裡只顯示 -->
+    <div v-if="formatDetector('K', 'C', column)" class="xs12 breakword">
+      <span v-if="column.savedContent" class="ticket-number">{{ column.savedContent }}</span>
+      <span v-else class="captionWord">（送出後系統會發給你號碼）</span>
+    </div>
     <!-- 作答欄（type=F）：答案來源切換器（預設值／你上次的／暫存／你現在填的，切了就自動帶入） -->
     <FieldValueSwitch
       v-if="formatDetector('', 'F', column)"

@@ -27,6 +27,19 @@
           </span>
         </template>
       </el-alert>
+      <!-- 號碼欄（Phase 33）：關掉頁面後在這裡找回自己的號碼 -->
+      <el-alert
+        v-for="item in result !== null ? result.tickets || [] : []"
+        :key="item.name"
+        :title="item.name"
+        type="success"
+        show-icon
+        :closable="false"
+      >
+        <template #default>
+          <span class="ticket-number">{{ item.number }}</span>
+        </template>
+      </el-alert>
       <!-- 送出與登入合併的倒序時間線（最新在最上面） -->
       <template v-if="result !== null && events.length > 0">
         <div class="qTitle">你的活動紀錄（最新在上）</div>

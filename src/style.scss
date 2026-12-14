@@ -72,3 +72,11 @@ span.oriTip {
   justify-content: end;
   display: flex;
 }
+// 號碼欄（Phase 33）：號碼要大到隔一段距離拿給關主看也看得清楚
+span.ticket-number {
+  display: inline-block;
+  font-size: 3em;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  color: var(--el-color-primary);
+}

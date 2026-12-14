@@ -293,6 +293,13 @@
         </span>
       </template>
     </el-alert>
+    <!-- 號碼欄（Phase 33）：這次送出拿到的號碼，緊跟「儲存成功」 -->
+    <el-alert v-if="saveSuccessed && submitTicket !== ''" title="你的號碼" type="success" show-icon :closable="false">
+      <template #default>
+        <span class="ticket-number">{{ submitTicket }}</span>
+        <div style="font-size: 1.5em">接下來的關卡都會用到這個號碼，建議截圖留存；重新登入這份問卷也看得到</div>
+      </template>
+    </el-alert>
     <!-- 送出後 PDF 沒產生的原因緊跟「儲存成功」，同屬這次送出的狀態；產生成功時不另出提示，
          連結就是下方的綠色「下載PDF」 -->
     <el-alert v-if="saveSuccessed && submitPdf.message !== ''" title="這次沒有產生 PDF" type="warning" show-icon :closable="false">
@@ -549,6 +556,7 @@ import { prepareColumnsForDisplay } from './utils/columnPrep';
 import { markUserInput } from './utils/fieldSources';
 import { hasAnyDiff } from './utils/submitDiff';
 import { pdfResultKind, pdfTooFrequentMessage, submitPdfState, PDF_MESSAGES } from './utils/recordPdf';
+import { ticketRequiredMessage, submitTicketOf } from './utils/ticket';
 import { buildTempQueue, hasFilledData } from './utils/tempQueue';
 import { loadQueue, saveQueue, removeQueue, purgeLegacyEntry } from './utils/tempStorage';
 import { gasRun, plainClone } from './composables/useGasRpc';
@@ -741,6 +749,8 @@ const pdfEnabled = computed(() => currentSheet.value !== null && currentSheet.va
 // 登入頁取得的結果（{url, lastTick}）；結束頁用 writeRecord 回傳的狀態（{url, message}）
 const myPdf = ref(null);
 const submitPdf = ref({ url: '', message: '' });
+// 號碼欄（Phase 33）：這次送出拿到的號碼，顯示在結束頁
+const submitTicket = ref('');
 
 function resetPdfState() {
   myPdf.value = null;
@@ -915,6 +925,7 @@ async function loadSheet() {
     sheets.value = list;
     saveSuccessed.value = undefined;
     resetPdfState();
+    submitTicket.value = '';
     requestCount.value.pkey = '';
     lastSubmit.value = [];
     authToken.value = '';
@@ -1442,6 +1453,11 @@ async function loginView() {
           // Phase 21：被冷卻——顯示倒數，不區分被鎖與一般失敗（不洩漏存在性）
           loginStatus.value = false;
           startLoginCooldown(sheetConfig.cooldownSeconds);
+        } else if (sheetConfig && sheetConfig.ticketRequired) {
+          // Phase 33 連鎖問卷：身分正確，但還沒完成前一份問卷拿到號碼
+          stopLoginCooldown();
+          scriptError.value.message = ticketRequiredMessage(sheetConfig.sourceName);
+          loginStatus.value = false;
         } else if (!sheetConfig) {
           scriptError.value.message = sheet[0].loginfailTip;
           loginStatus.value = false;
@@ -1586,6 +1602,7 @@ async function sendMod() {
         }
         saveSuccessed.value = report.status;
         submitPdf.value = submitPdfState(report);
+        submitTicket.value = submitTicketOf(report);
         requestCount.value.pkey = '';
         scriptError.value.message = report.errorLog.length > 0 ? report.errorLog.join(',') : '';
         lastSubmit.value = _.filter(report.data, (data) => {

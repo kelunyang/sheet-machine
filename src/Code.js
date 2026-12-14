@@ -1901,6 +1901,14 @@ function readRecord_(referSSID, recordSSID, auth) {
             uKeys[0].value = serverPkey;
             let userRows = getUserRow(referSSID, auth);
             if(userRows.length > 0) {
+              // 連鎖問卷（Phase 33）：有帶入欄、卻查不到前一份問卷發給這個人的號碼＝還沒完成前一份，
+              // 不發 token、不回問卷內容。放在身分驗證通過之後：順序反過來，沒登入的人就能拿
+              // 「擋下的訊息不同」試探某個帳號有沒有做過前一份。帳密是對的，所以不計入連錯次數
+              // （上面 recordLoginAttempt_ 已記成功）
+              let ticketGate = fillTicketColumns_(headers, referSSID, serverPkey);
+              if(ticketGate.missing !== null) {
+                return { ticketRequired: true, sourceName: formNameByRefer_(listArr, ticketGate.missing) };
+              }
               let recordSS = SpreadsheetApp.openById(recordSSID);
               let recordSheet = recordSS.getSheets()[0];
               let recordRange = recordSheet.getDataRange();
@@ -2271,6 +2279,157 @@ function resolveReuseFileId_(userRecord, pos) {
   return fileID === "" ? null : fileID;
 }
 
+// ===== 號碼欄（Phase 33，2026-12-14）=====
+// 對照表單 type C＋format K。content 空白＝「發號欄」：這份問卷送出成功時發一個號碼；
+// content＝另一份問卷的 referSSID＝「帶入欄」：顯示並記錄那份問卷發給同一個人的號碼，
+// 而且**沒號碼的人連登入都擋**（連鎖問卷：要先完成前一份才能進來）。
+// 號碼＝發號日 MMDD＋當日流水號（每天從 1 開始、補滿 3 位），例 1214-005。
+// 號碼不回收：同一份問卷、同一個人只發一次，重新送出、換裝置登入都是原本的號碼。
+// C-K 是**唯一會寫進紀錄表的 C 欄**：值由伺服器產生、前端傳什麼都不理（不是使用者答案，所以不怕偽造）。
+// `_tickets` 分頁（draftSheetID 試算表）純 append、凍結表頭；保護邊界同 _logins＝存明文主鍵（帶 📝），
+// draftSheetID 永不對外分享。draftSheetID 未設＝發號／帶入一律擋下（號碼機不能靜默降級成沒有號碼）。
+// 離線重建（rebuildDraftSpreadsheet_）對認不得的分頁原樣複製，_tickets 一列不少。
+const TICKET_SHEET_NAME = '_tickets';
+const TICKET_HEADER = ['timestamp 發號時間(ms)', 'referSSID 問卷表ID', 'primaryValue 主鍵', 'columnID 欄位ID', 'day 發號日(yyyyMMdd)', 'seq 當日流水號'];
+const TICKET_LOCK_WAIT_MS = 20000;
+const TICKET_MSG_DISABLED = '號碼功能沒有啟用（暫存試算表未設定），請聯絡問卷管理者';
+const TICKET_MSG_BUSY = '目前取號的人太多，請稍等幾秒再按一次送出（已填的內容都還在）';
+
+function isTicketColumn_(column) {
+  return formatDetector('K', 'C', column);
+}
+
+// 這個號碼欄的號碼從哪份問卷來：發號欄＝自己，帶入欄＝content 指的那份
+function ticketSourceRefer_(column, referSSID) {
+  return column.content === "" ? referSSID : column.content;
+}
+
+// 純函數：發號日（yyyyMMdd，可能被 Sheets 讀回成數字）＋流水號 → 「MMDD-NNN」
+function formatTicket_(day, seq) {
+  let dayText = day.toString();
+  let seqText = seq.toString();
+  while(seqText.length < 3) { seqText = "0" + seqText; }
+  return dayText.slice(-4) + "-" + seqText;
+}
+
+// 純函數：這個人在這份問卷拿過的號碼（取第一次發的那列——號碼不回收，也不會換），沒有回 null。
+// 表頭列的字面字串永不等於真實 referSSID，天然不匹配
+function findTicket_(rows, referSSID, pkey) {
+  for(let i=0; i<rows.length; i++) {
+    if(rows[i][1].toString() === referSSID && pkeyFromCell_(rows[i][2]) === pkey.toString()) {
+      return formatTicket_(rows[i][4], rows[i][5]);
+    }
+  }
+  return null;
+}
+
+// 純函數：這份問卷這一天的下一個流水號。取最大值＋1（不數列數）：就算有人手動在表裡插了一列，也不會撞號
+function nextTicketSeq_(rows, referSSID, day) {
+  let max = 0;
+  for(let i=0; i<rows.length; i++) {
+    if(rows[i][1].toString() === referSSID && rows[i][4].toString() === day.toString()) {
+      let seq = parseInt(rows[i][5].toString(), 10);
+      if(!isNaN(seq) && seq > max) { max = seq; }
+    }
+  }
+  return max + 1;
+}
+
+// 讀 _tickets 全部列（分頁不存在回空陣列）。呼叫端先判 draftEnabled_()
+function ticketRows_() {
+  let sheet = SpreadsheetApp.openById(appProperties.getProperty('draftSheetID')).getSheetByName(TICKET_SHEET_NAME);
+  if(sheet === null) { return []; }
+  return sheet.getDataRange().getValues();
+}
+
+// 發號：在 ScriptLock 裡先查有沒有發過（有就沿用），沒有才 append 新號。
+// 建分頁權只在這條寫入路徑。拿不到鎖回 null（呼叫端擋下送出、請使用者再按一次）
+function issueTicket_(referSSID, pkey, columnID, nowMs) {
+  let lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(TICKET_LOCK_WAIT_MS);
+  } catch {
+    return null;
+  }
+  try {
+    let draftSS = SpreadsheetApp.openById(appProperties.getProperty('draftSheetID'));
+    let sheet = draftSS.getSheetByName(TICKET_SHEET_NAME);
+    if(sheet === null) {
+      sheet = draftSS.insertSheet(TICKET_SHEET_NAME);
+      sheet.appendRow(TICKET_HEADER);
+      sheet.setFrozenRows(1);
+    }
+    let rows = sheet.getDataRange().getValues();
+    let existing = findTicket_(rows, referSSID, pkey);
+    if(existing !== null) { return existing; }
+    let day = Utilities.formatDate(new Date(nowMs), Session.getScriptTimeZone(), 'yyyyMMdd');
+    let seq = nextTicketSeq_(rows, referSSID, day);
+    sheet.appendRow([nowMs, referSSID, pkeyCell_(pkey), columnID, day, seq]);
+    return formatTicket_(day, seq);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 某份問卷的名稱（給「請先完成『○○』」的提示用）；問卷列表 B 欄＝referSSID、A 欄＝名稱
+function formNameByRefer_(listArr, referSSID) {
+  for(let i=0; i<listArr.length; i++) {
+    if(listArr[i][1].toString().trim() === referSSID) { return listArr[i][0].toString().trim(); }
+  }
+  return "";
+}
+
+// 登入／查詢用：把每個號碼欄的號碼填進 column.savedContent（純顯示，不含 📝）。
+// 回傳 missing＝查不到號碼的帶入欄的來源問卷 referSSID（有值＝這個人還沒完成前一份，登入要擋）。
+// 發號欄查不到是正常的（還沒送出過），不算 missing
+function fillTicketColumns_(headers, referSSID, pkey) {
+  let ticketColumns = _.filter(headers, isTicketColumn_);
+  if(ticketColumns.length === 0) { return { missing: null }; }
+  if(!draftEnabled_()) {
+    let carry = _.find(ticketColumns, (column) => column.content !== "");
+    return { missing: carry === undefined ? null : carry.content };
+  }
+  let rows = ticketRows_();
+  let missing = null;
+  for(let i=0; i<ticketColumns.length; i++) {
+    let column = ticketColumns[i];
+    let ticket = findTicket_(rows, ticketSourceRefer_(column, referSSID), pkey);
+    column.savedContent = ticket === null ? "" : ticket;
+    column.value = "";
+    if(ticket === null && column.content !== "" && missing === null) { missing = column.content; }
+  }
+  return { missing: missing };
+}
+
+// 送出用：在所有檢查都通過之後、appendRow 之前呼叫，把號碼寫進 column.value（帶 📝 防 Sheets 轉型）。
+// 發號欄 → issueTicket_；帶入欄 → 查來源問卷的號碼，查不到整筆擋下（登入時擋過，這裡再擋一次：防線不能只放登入）。
+// 回 { error } 或 { ticket }（ticket＝這次要給使用者看的號碼，沒有號碼欄＝""）
+function assignTicketColumns_(headers, referSSID, pkey, listArr, nowMs) {
+  let ticketColumns = _.filter(headers, isTicketColumn_);
+  if(ticketColumns.length === 0) { return { ticket: "" }; }
+  if(!draftEnabled_()) { return { error: TICKET_MSG_DISABLED }; }
+  let rows = null;
+  let shown = "";
+  for(let i=0; i<ticketColumns.length; i++) {
+    let column = ticketColumns[i];
+    let ticket;
+    if(column.content === "") {
+      ticket = issueTicket_(referSSID, pkey, column.id, nowMs);
+      if(ticket === null) { return { error: TICKET_MSG_BUSY }; }
+    } else {
+      if(rows === null) { rows = ticketRows_(); }
+      ticket = findTicket_(rows, column.content, pkey);
+      if(ticket === null) {
+        let name = formNameByRefer_(listArr, column.content);
+        return { error: "請先完成" + (name === "" ? "前一份問卷" : "「" + name + "」") + "取得號碼，才能送出這份問卷" };
+      }
+    }
+    column.value = "📝" + ticket;
+    if(shown === "") { shown = ticket; }
+  }
+  return { ticket: shown };
+}
+
 function writeRecord(referSSID, recordSSID, token, record, accept, signatures, email) {
   return logged_('writeRecord', () => writeRecord_(referSSID, recordSSID, token, record, accept, signatures, email),
     { referSSID: referSSID, token: token });
@@ -2305,6 +2464,8 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
   let pdfUrl = "";
   let pdfError = false;
   let pdfThrottled = null;
+  // 號碼欄（Phase 33）這次給使用者看的號碼；沒有號碼欄＝""
+  let ticketNumber = "";
   let currentSheet = _.filter(listArr, (sheet) => {
     if(sheet[1].toString().trim() === referSSID) {
       if(sheet[2].toString().trim() === recordSSID) {
@@ -2359,6 +2520,9 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
           });
           if(columns.length > 0) {
             let column = columns[0];
+            // 號碼欄（Phase 33）：值由伺服器在下方 assignTicketColumns_ 產生，前端傳什麼都不理，
+            // 也不套必填／可空／格式檢查
+            if(isTicketColumn_(column)) { continue; }
             if(column.nullable) {
               let emptyFound = false;
               if(/F/.test(column.type)) {
@@ -2654,6 +2818,17 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
               }
             }
           }
+          // 號碼欄（Phase 33）：所有檢查都過了才發號，被擋下的送出不會白白用掉一個號碼
+          if(proceedWrite) {
+            let ticketResult = assignTicketColumns_(headers, referSSID, primaryData, listArr, writeTick.getTime());
+            if(ticketResult.error !== undefined) {
+              proceedWrite = false;
+              errorLog.push(ticketResult.error);
+            } else {
+              ticketNumber = ticketResult.ticket;
+              if(ticketNumber !== "") { csvOutput += "你的號碼： " + ticketNumber + "\n"; }
+            }
+          }
           if(proceedWrite) {
             pureData.push(pkeyCell_(primaryData));
             pureData.push(_.join(signatureIDs, ";"));
@@ -2777,7 +2952,8 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
     tick: writeTick.getTime(),
     pdf: pdfUrl !== "" ? { url: pdfUrl } : null,
     pdfError: pdfError,
-    pdfThrottled: pdfThrottled
+    pdfThrottled: pdfThrottled,
+    ticket: result ? ticketNumber : ""
   };
 }
 
@@ -2965,7 +3141,13 @@ function mySubmitStatus_(referSSID, recordSSID, auth) {
     signatures.push(signatureDataUrl_(summary.signIDs[i]));
   }
   let loginLog = myLoginHistory_(referSSID, serverPkey);
+  // 號碼欄（Phase 33）：關掉頁面後還找得回自己的號碼
+  fillTicketColumns_(gate.headers, referSSID, serverPkey);
+  let tickets = _.filter(gate.headers, isTicketColumn_)
+    .map((column) => ({ name: column.name, number: column.savedContent || "" }))
+    .filter((item) => item.number !== "");
   return {
+    tickets: tickets,
     length: summary.length,
     lastTick: summary.lastTick,
     modified: summary.modified,
@@ -3214,6 +3396,9 @@ function pdfValueMap_(ctx) {
       }
     } else if(/P/.test(column.type)) {
       text = ctx.pkey.toString();
+    } else if(isTicketColumn_(column)) {
+      // 號碼欄（Phase 33）：唯一會寫進紀錄表的 C 欄，從紀錄列取
+      text = pdfCellText_(recordRow[column.pos + 5], ctx.formatDate).replace(/📝/g, "");
     } else if(/A|O|G/.test(column.type) || formatDetector('T', 'C', column)) {
       text = pdfCellText_(rosterRow[column.pos], ctx.formatDate).replace(/📝/g, "");
     }
