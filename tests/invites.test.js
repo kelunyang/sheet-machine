@@ -115,7 +115,7 @@ describe('inviteTtlMs_（邀請效期＝ScriptProperties inviteTtlMinutes 分鐘
   });
 });
 
-describe('inviteRowOf_ / parseInviteRow_（物件⇄14 欄列互轉）', () => {
+describe('inviteRowOf_ / parseInviteRow_（物件⇄15 欄列互轉）', () => {
   const invite = {
     token: 'f'.repeat(64),
     referSSID: 'REFER_SHEET_ID',
@@ -131,6 +131,7 @@ describe('inviteRowOf_ / parseInviteRow_（物件⇄14 欄列互轉）', () => {
     otpHash: 'aGFzaA==',
     otpExpireAt: 1750000300000,
     otpAttempts: 2,
+    segmentHash: 'c2VnbWVudA==',
   };
 
   it('roundtrip 後原樣取回（數字欄位維持 number）', () => {
@@ -142,8 +143,15 @@ describe('inviteRowOf_ / parseInviteRow_（物件⇄14 欄列互轉）', () => {
     expect(gas.parseInviteRow_(row)).toEqual(invite);
   });
 
-  it('列有 14 欄（A-N）', () => {
-    expect(gas.inviteRowOf_(invite).length).toBe(14);
+  it('列有 15 欄（A-O，Phase 32 尾端加簽名時內容雜湊）', () => {
+    expect(gas.inviteRowOf_(invite).length).toBe(15);
+    expect(gas.INVITE_HEADER.length).toBe(15);
+  });
+
+  it('向下相容：Phase 32 以前的 14 欄列 parse 出來雜湊是空字串', () => {
+    const parsed = gas.parseInviteRow_(gas.inviteRowOf_(invite).slice(0, 14));
+    expect(parsed.segmentHash).toBe('');
+    expect(parsed.otpAttempts).toBe(2);
   });
 
   it('向下相容：11 欄舊列（A-K）parse 不炸，OTP 三欄視為無有效 OTP', () => {
@@ -169,7 +177,7 @@ describe('inviteRowOf_ / parseInviteRow_（物件⇄14 欄列互轉）', () => {
     delete bare.otpExpireAt;
     delete bare.otpAttempts;
     const row = gas.inviteRowOf_(bare);
-    expect(row.length).toBe(14);
+    expect(row.length).toBe(15);
     expect(row[11]).toBe('');
     expect(row[12]).toBe(0);
     expect(row[13]).toBe(0);

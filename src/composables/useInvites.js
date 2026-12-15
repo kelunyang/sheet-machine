@@ -39,8 +39,9 @@ export function useInvites({ currentSheet, authToken, saveDraftForInvite, onToke
     }
   }
 
-  // 發邀請＝重發＝換 Email 同一支；回傳是否成功（呼叫端據此決定要不要重建簽名板）
-  async function sendInvite(signName, email) {
+  // 發邀請＝重發＝換 Email 同一支；回傳是否成功（呼叫端據此決定要不要重建簽名板）。
+  // segmentValues：簽名欄位模式（Phase 32）的答案 [{id, value}]，後端取那一關那一段記雜湊；傳統模式不傳
+  async function sendInvite(signName, email, segmentValues = null) {
     if (inviteBusy.value) {
       return false;
     }
@@ -65,7 +66,8 @@ export function useInvites({ currentSheet, authToken, saveDraftForInvite, onToke
         authToken.value,
         signName,
         email,
-        false
+        false,
+        segmentValues
       );
       if (result && result.success) {
         ElMessage.success('邀請信已寄給 ' + email + '，等待對方簽名');
@@ -107,7 +109,8 @@ export function useInvites({ currentSheet, authToken, saveDraftForInvite, onToke
           authToken.value,
           signName,
           email,
-          true
+          true,
+          segmentValues
         );
         if (forced && forced.tokenExpired) {
           onTokenExpired();
@@ -212,5 +215,104 @@ export function useInvites({ currentSheet, authToken, saveDraftForInvite, onToke
     }
   }
 
-  return { inviteStates, inviteBusy, refreshInvites, sendInvite, revokeInvite };
+  // 簽名欄位（Phase 32）：關主在這台裝置簽完當下就存。先把目前答案上雲（換裝置登入要能載回
+  // 簽名當下的內容，否則送出時那一關的內容對不上），再存簽名。回傳是否成功
+  async function saveFieldSignature(signName, blob, segmentValues) {
+    const sheet = currentSheet.value;
+    if (inviteBusy.value || !sheet) {
+      return false;
+    }
+    inviteBusy.value = true;
+    const endLoading = beginLoading('簽名儲存中');
+    try {
+      const drafted = await saveDraftForInvite();
+      if (!drafted) {
+        ElMessage.error('上傳目前填寫內容失敗，簽名沒有存（請檢查網路後再按一次）');
+        return false;
+      }
+      const result = await gasRun(
+        'saveFieldSignature',
+        sheet.refer,
+        sheet.record,
+        authToken.value,
+        signName,
+        blob,
+        segmentValues
+      );
+      if (result && result.tokenExpired) {
+        onTokenExpired();
+        return false;
+      }
+      await refreshInvites();
+      if (result && result.success) {
+        return true;
+      }
+      ElMessage.error(result && result.message ? result.message : '簽名儲存失敗，請稍後再試');
+      return false;
+    } catch (err) {
+      console.error('saveFieldSignature failed', err);
+      ElMessage.error('簽名儲存失敗，請稍後再試');
+      return false;
+    } finally {
+      inviteBusy.value = false;
+      endLoading();
+    }
+  }
+
+  // 清除簽名欄位的簽名（Phase 32）：只清這一關。確認後走 revokeInvite(force)——簽名檔進垃圾桶、
+  // _invites 落一筆 revoked 終態，這一段解鎖
+  async function clearFieldSignature(signName, label) {
+    const sheet = currentSheet.value;
+    if (inviteBusy.value || !sheet) {
+      return false;
+    }
+    try {
+      await drawerConfirm(
+        '清除後，「' +
+          label +
+          '」這一關的內容會解鎖，可以修改；改完要請關主重新簽名。其他關的簽名不受影響。',
+        '清除「' + label + '」的簽名？',
+        { confirmButtonText: '清除這一關的簽名', cancelButtonText: '不要清除', type: 'warning' }
+      );
+    } catch {
+      return false;
+    }
+    inviteBusy.value = true;
+    try {
+      const result = await gasRun('revokeInvite', sheet.refer, sheet.record, authToken.value, signName, true);
+      if (result && result.tokenExpired) {
+        onTokenExpired();
+        return false;
+      }
+      await refreshInvites();
+      if (result && result.success) {
+        ElMessage.success('已清除「' + label + '」的簽名');
+        return true;
+      }
+      ElMessage.error(result && result.message ? result.message : '清除簽名失敗，請稍後再試');
+      return false;
+    } catch (err) {
+      console.error('clearFieldSignature failed', err);
+      ElMessage.error('清除簽名失敗，請稍後再試');
+      return false;
+    } finally {
+      inviteBusy.value = false;
+    }
+  }
+
+  // 換問卷／沒開線上暫存時把上一份的狀態清掉（refreshInvites 在沒有 token 時不動它）
+  function resetInvites() {
+    inviteStates.value = {};
+  }
+
+  return {
+    inviteStates,
+    inviteBusy,
+    refreshInvites,
+    sendInvite,
+    revokeInvite,
+    saveFieldSignature,
+    clearFieldSignature,
+    resetInvites,
+  };
 }

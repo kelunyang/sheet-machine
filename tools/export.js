@@ -22,8 +22,10 @@ const loggerName = "執行紀錄";
 const LIST_SHEET_NAME = "問卷列表";
 // 問卷列表欄數：A~P 共 16 欄（Phase 31 起 P 欄「輸出PDF」＝Google 文件範本 ID，留空＝不輸出）。
 // 舊表可能只有 15 欄：讀取時缺的格補空字串（對 15 欄的表要 16 欄範圍會直接丟例外），
-// 存檔前才在尾端補欄（insertColumnsAfter 只加在最後面，不位移既有資料）
-const LIST_COLS_ = 16;
+// 存檔前才在尾端補欄（insertColumnsAfter 只加在最後面，不位移既有資料）。
+// Phase 32 再加 Q 欄「簽名模式」（空白／傳統／寬鬆／嚴格），同樣缺的補空字串＝傳統
+const LIST_COLS_ = 17;
+const SIGN_MODES_ = ["", "傳統", "寬鬆", "嚴格"];
 const SCHEDULE_SHEET_NAME = "定時匯出";
 
 function onOpen() {
@@ -186,7 +188,7 @@ function appendListRow_(listSS, formName, referID, recordID, days) {
     formName, referID, recordID, dueMs, viewMs,
     "是", "",
     "請依照各欄位說明填寫", "請輸入認證資料登入", "已收到你的填答，感謝", "登入失敗，請確認輸入的資料",
-    "否", Session.getActiveUser().getEmail(), "否", "否", ""
+    "否", Session.getActiveUser().getEmail(), "否", "否", "", ""
   ]);
   logger(formName, "新增問卷（列 " + listSheet.getLastRow() + "）", listSS);
   return { rowIndex: listSheet.getLastRow(), dueMs: dueMs, viewMs: viewMs };
@@ -554,9 +556,9 @@ function injectRefer(key, ctx, row) { //根據簽名挪移位置，然後把檔�
     if(referRow !== undefined) {
       for(let i=0; i<ctx.headers.length; i++) {
         let h = ctx.headers[i];
-        // 號碼欄（C-K，Phase 33）是唯一會寫進紀錄表的 C 欄，名冊上沒有它的值：保留紀錄上的號碼，
-        // 不拿名冊（空白）蓋掉
-        if(!/F/.test(h.type) && !(/C/.test(h.type) && /K/.test(h.format))) {
+        // 號碼欄（C-K，Phase 33）與簽名欄（C-W，Phase 32）是會寫進紀錄表的 C 欄，名冊上沒有它們的值：
+        // 保留紀錄上的號碼／簽名檔，不拿名冊（空白）蓋掉
+        if(!/F/.test(h.type) && !(/C/.test(h.type) && /K|W/.test(h.format))) {
           // 主鍵欄（type P）不論 format 一律帶 📝：學校代碼這類 P-T 欄是 011310，不帶的話
           // 這次輸出的 setValues 會把它吃成 11310（與 C 欄主鍵同一條規則）
           let marked = /L|N|M|P|G/.test(h.format) || /P/.test(h.type);
@@ -580,6 +582,9 @@ function injectRefer(key, ctx, row) { //根據簽名挪移位置，然後把檔�
     let columnConfig = ctx.headerByPos[k - DATA_FROM_];
     if(columnConfig !== undefined && /F/.test(columnConfig.type) && /F/.test(columnConfig.format)) {
       returnRow.push(cell(k).toString() !== "" ? driveFileUrl_(cell(k).toString()) : "無檔案");
+    } else if(columnConfig !== undefined && /C/.test(columnConfig.type) && /W/.test(columnConfig.format)) {
+      // 簽名欄（Phase 32）：格子是簽名檔 fileID，輸出成連結（同 D 欄簽名）
+      returnRow.push(cell(k).toString() !== "" ? driveFileUrl_(cell(k).toString()) : "無簽名");
     } else {
       returnRow.push(cell(k).toString());
     }
@@ -1168,6 +1173,7 @@ function runFullCheck_(row) {
     checkRecordAlignment_(row[2].toString().trim(), referSS, report);
     checkPdfTemplate_(row, referSS, report);
     checkTicketSources_(row, referSS, SpreadsheetApp.getActiveSpreadsheet().getSheets()[0].getDataRange().getValues(), report);
+    checkSignFields_(row, referSS, report);
   }
   return report;
 }
@@ -1222,6 +1228,58 @@ function checkListRow_(row, report) {
   if (pdfTemplate !== "" && !/^[-\w]{25,}$/.test(pdfTemplate)) {
     report.errors.push("P 輸出PDF 要填 Google 文件範本的 ID（網址裡 /d/ 後面那串），不是網址或其他文字");
   }
+  let signMode = signModeOfRow_(row);
+  if (SIGN_MODES_.indexOf(signMode) === -1) {
+    report.errors.push("Q 簽名模式只能留空、填「傳統」「寬鬆」或「嚴格」，現在的「" + signMode + "」web app 會當成傳統");
+  }
+}
+
+function signModeOfRow_(row) {
+  return row[16] === undefined || row[16] === null ? "" : row[16].toString().trim();
+}
+
+// 簽名欄位（Phase 32）：Q 欄的模式要跟對照表單的簽名欄（C-W）對得上。要同時看問卷列表與對照表單，
+// 所以只在完整檢查（runFullCheck_）跑
+function checkSignFields_(row, referSS, report) {
+  let referArr = referSS.getSheets()[0].getDataRange().getValues();
+  if (referArr.length < 6) { return; }
+  let signMode = signModeOfRow_(row);
+  let fieldMode = signMode === "寬鬆" || signMode === "嚴格";
+  let signCount = 0;
+  let answersInSegment = 0;
+  for (let i = 0; i < referArr[0].length; i++) {
+    let type = referArr[2][i].toString().trim();
+    let format = referArr[3][i].toString().trim();
+    if (type === "C" && format === "W") {
+      signCount += 1;
+      let label = columnLetter_(i) + " 欄（" + referArr[0][i].toString().trim() + "）";
+      if (referArr[5][i].toString().trim() === "") {
+        report.warnings.push(label + "簽名欄的 content 是空的：關主簽名時看不到要確認什麼，建議寫一句說明（例：請確認上方請假日期與事由無誤後簽名）");
+      }
+      if (fieldMode && answersInSegment === 0) {
+        report.warnings.push(label + "簽名欄上方（到前一個簽名欄為止）沒有任何題目，這一關的簽名不擔保任何內容");
+      }
+      answersInSegment = 0;
+    } else if (/F/.test(type)) {
+      answersInSegment += 1;
+    }
+  }
+  if (!fieldMode) {
+    if (signCount > 0) {
+      report.errors.push("對照表單有 " + signCount + " 個簽名欄（C-W），但 Q 簽名模式是傳統：簽名欄不會出現簽名按鈕、送出也不會檢查。要在欄位上簽，請把 Q 欄改成「寬鬆」或「嚴格」");
+    }
+    return;
+  }
+  if (signCount === 0) {
+    report.errors.push("Q 簽名模式是「" + signMode + "」，但對照表單沒有簽名欄（type C、format W）：要放在哪裡簽？");
+  }
+  if (row[6].toString().trim() !== "") {
+    report.errors.push("Q 簽名模式是「" + signMode + "」時不用 G 簽名格（簽名改在欄位上簽，G 欄會被忽略），請把 G 欄清空");
+  }
+  if (row[14].toString().trim() === "是") {
+    report.warnings.push("Q 簽名模式是「" + signMode + "」時不會亂數出題（O 欄被忽略）：簽名欄的位置決定它擔保哪幾題");
+  }
+  report.warnings.push("簽名欄位模式：web app 的 ScriptProperties 必須設 draftSheetID（簽名存在暫存試算表），否則沒有人能簽名、也送不出去");
 }
 
 // ── 輸出 PDF 範本（Phase 31）的上線前檢查 ─────────────────────────────
@@ -1273,6 +1331,9 @@ function pdfReferColumns_(referArr) {
 // 同 Code.js 的 pdfValueMap_：F／P／A／O／G 與 C-T 才有值（regex test，比照 formatDetector）
 function pdfColumnLabel_(column) {
   if (/F/.test(column.type)) { return "填寫欄"; }
+  // 會寫進紀錄表的兩種 C 欄：號碼欄（Phase 33）印號碼、簽名欄（Phase 32）插簽名圖
+  if (/C/.test(column.type) && /K/.test(column.format)) { return "號碼欄"; }
+  if (/C/.test(column.type) && /W/.test(column.format)) { return "簽名欄（插簽名圖）"; }
   if (/P/.test(column.type)) { return "主鍵"; }
   if (/A|O|G/.test(column.type) || (/C/.test(column.type) && /T/.test(column.format))) { return "名冊欄"; }
   return null;
@@ -1480,7 +1541,7 @@ const LEGAL_FORMATS_ = {
   "A": ["T", "N", "I", "M", "E", "P", "L", "S"],
   "P": ["I", "G", "N", "T", "E", "M"],
   "G": ["G", "N"],
-  "C": ["T", "M", "S", "F", "K"]
+  "C": ["T", "M", "S", "F", "K", "W"]
 };
 
 // 對照表單本體檢查：meta 八列＋名冊。回傳 {errors, warnings}
@@ -1743,6 +1804,8 @@ function checkContent_(column, allIds, label, report) {
   if (type === "C") {
     // 號碼欄（Phase 33）：content 空白＝發號欄；有值＝帶入欄，必須是另一份問卷的對照表單 ID
     // （存不存在於問卷列表由 checkTicketSources_ 在完整檢查時查）
+    // 簽名欄（Phase 32）：content 是給關主看的說明（markdown），什麼都可以；空白的提醒在 checkSignFields_
+    if (format === "W") { return; }
     if (format === "K") {
       if (content !== "" && !/^[-\w]{25,}$/.test(content)) {
         report.errors.push(label + "號碼欄的 content 只能空白（這份問卷送出時發號）或填另一份問卷的對照表單 ID（帶入那份的號碼），現在的「" + content + "」兩者都不是");
@@ -1960,7 +2023,7 @@ function checkRecordAlignment_(recordSSID, referSS, report) {
 
 // 對點選列開設定對話框：時間用 datetime-local 日曆選（存回毫秒 timestamp）、
 // 布林欄用下拉，不用再手查 timestamp。B/C（對照表單ID/新表單ID）唯讀——
-// 換表等於換問卷，請走「新增問卷」。存檔整列覆寫 A~O 共 15 欄（舊「固定ID」欄已刪除）。
+// 換表等於換問卷，請走「新增問卷」。存檔整列覆寫 A~Q 共 17 欄（舊「固定ID」欄已刪除；P 輸出PDF、Q 簽名模式在尾端）。
 function editSheetSettings() {
   let listSS = SpreadsheetApp.getActiveSpreadsheet();
   let selected = selectedListRow_(listSS);
@@ -1983,9 +2046,10 @@ function editSheetSettings() {
     email: row[12].toString(),
     writeAllowed: row[13].toString().trim(),
     randomQ: row[14].toString().trim(),
-    outputPdf: row[15].toString().trim()
+    outputPdf: row[15].toString().trim(),
+    signMode: row[16].toString().trim()
   };
-  let html = HtmlService.createHtmlOutput(settingsDialogHtml_(data)).setWidth(560).setHeight(820);
+  let html = HtmlService.createHtmlOutput(settingsDialogHtml_(data)).setWidth(560).setHeight(880);
   ui.showModalDialog(html, "修改問卷設定：" + data.name);
 }
 
@@ -2014,6 +2078,10 @@ function saveSheetSettings(data) {
       return { ok: false, message: "輸出PDF 看不懂——請貼 Google 文件範本的網址或 ID，不輸出就留空" };
     }
   }
+  let signMode = (data.signMode || "").toString().trim();
+  if (SIGN_MODES_.indexOf(signMode) === -1) {
+    return { ok: false, message: "簽名模式只能是傳統、寬鬆或嚴格" };
+  }
   let booleans = [data.modify, data.visible, data.writeAllowed, data.randomQ];
   for (let i = 0; i < booleans.length; i++) {
     if (booleans[i] !== "是" && booleans[i] !== "否") {
@@ -2036,7 +2104,8 @@ function saveSheetSettings(data) {
     data.email.toString().trim(),
     data.writeAllowed,
     data.randomQ,
-    outputPdf
+    outputPdf,
+    signMode
   ];
   ensureListColumns_(sheet);
   sheet.getRange(data.rowIndex, 1, 1, LIST_COLS_).setValues([newRow]);
@@ -2123,7 +2192,9 @@ function settingsDialogHtml_(data) {
     '<div><label>開放進入<select id="writeAllowed"><option>是</option><option>否</option></select></label></div>' +
     '<div><label>亂數出題<select id="randomQ"><option>是</option><option>否</option></select></label></div>' +
     '</div>' +
-    '<label>簽名格 <span class="hint">（多格以 ; 分隔，留空＝不用簽名）</span><input type="text" id="signatures"></label>' +
+    '<label>簽名模式 <span class="hint">（傳統＝填完送出時在最後一次簽完，用下面的簽名格；寬鬆／嚴格＝在對照表單的簽名欄（C-W）上簽，簽完那一段鎖住。嚴格要照順序簽、下面的題目要等簽完才能填）</span>' +
+    '<select id="signMode"><option value="">傳統</option><option>寬鬆</option><option>嚴格</option></select></label>' +
+    '<label>簽名格 <span class="hint">（傳統模式用，多格以 ; 分隔，留空＝不用簽名；寬鬆／嚴格請留空）</span><input type="text" id="signatures"></label>' +
     '<label>登入前說明 <span class="hint">（支援 markdown）</span><textarea id="loginTip"></textarea></label>' +
     '<label>登入後說明 <span class="hint">（支援 markdown）</span><textarea id="comment"></textarea></label>' +
     '<label>填寫完畢備註語 <span class="hint">（支援 markdown）</span><textarea id="submitTip"></textarea></label>' +
@@ -2144,6 +2215,7 @@ function settingsDialogHtml_(data) {
     // 帶入值比照 Code.js 真值判定：modify 空白＝是（≠否 才 false），其餘三欄空白＝否（＝是 才 true）
     'document.getElementById("modify").value=DATA.modify==="否"?"否":"是";' +
     '["visible","writeAllowed","randomQ"].forEach(function(f){document.getElementById(f).value=DATA[f]==="是"?"是":"否"});' +
+    'document.getElementById("signMode").value=(DATA.signMode==="寬鬆"||DATA.signMode==="嚴格")?DATA.signMode:"";' +
     '["loginTip","comment","submitTip","loginfailTip"].forEach(mdEditor);' +
     'document.getElementById("saveBtn").onclick=function(){' +
     '  var msg=document.getElementById("msg");msg.textContent="";' +
@@ -2153,7 +2225,7 @@ function settingsDialogHtml_(data) {
     '  if(viewMs<dueMs){if(!confirm("檢視截止早於填表截止，問卷會在還能填的時候就從列表消失，確定要這樣存嗎？")){return}}' +
     '  var payload={rowIndex:DATA.rowIndex,refer:DATA.refer,dueMs:dueMs,viewMs:viewMs};' +
     '  ["name","signatures","loginTip","comment","submitTip","loginfailTip","email","outputPdf"].forEach(function(f){payload[f]=document.getElementById(f).value});' +
-    '  ["modify","visible","writeAllowed","randomQ"].forEach(function(f){payload[f]=document.getElementById(f).value});' +
+    '  ["modify","visible","writeAllowed","randomQ","signMode"].forEach(function(f){payload[f]=document.getElementById(f).value});' +
     '  var btn=document.getElementById("saveBtn");btn.disabled=true;btn.textContent="儲存中…";' +
     '  google.script.run.withSuccessHandler(function(result){' +
     '    if(result.ok){google.script.host.close()}else{msg.textContent=result.message;btn.disabled=false;btn.textContent="儲存"}' +

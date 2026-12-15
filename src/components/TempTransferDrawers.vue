@@ -114,6 +114,8 @@ const props = defineProps({
   authDb: { type: Array, required: true },
   // 整份 columnDB：匯入時就地回寫欄位值
   columnDb: { type: Array, required: true },
+  // 簽名欄位模式（Phase 32）鎖住的題目 ID：匯入檔可能是簽名前匯出的舊內容，這些題目不覆蓋
+  lockedIds: { type: Array, default: () => [] },
   // 暫存金鑰對 { id, enc }（Phase 20）：id 假名進匯出檔加密金鑰料與 localStorage key，
   // enc 給本機暫存層加解密；null＝尚未登入
   draftKeys: { type: Object, default: null },
@@ -229,8 +231,15 @@ function importTemp() {
       // 過濾只匯入存在的欄位（包含檔案欄位）
       let importedQueue = filterImportableQueue(importData.data.queue, props.columnDb);
       let skippedCount = importData.data.queue.length - importedQueue.length;
+      const beforeLock = importedQueue.length;
+      importedQueue = importedQueue.filter((item) => !props.lockedIds.includes(item.id));
+      const lockedCount = beforeLock - importedQueue.length;
       if (importedQueue.length === 0) {
-        ElMessage.error('匯入失敗：沒有任何欄位可以匯入（欄位結構可能已變更）');
+        ElMessage.error(
+          lockedCount > 0
+            ? '沒有匯入：檔案裡的欄位都已簽名鎖住（要改請先清除那一關的簽名）'
+            : '匯入失敗：沒有任何欄位可以匯入（欄位結構可能已變更）'
+        );
         return;
       }
       // 加密存回 localStorage 並直接更新 columnDB，讓畫面立即反應
@@ -241,6 +250,9 @@ function importTemp() {
       let message = `成功匯入 ${importedQueue.length} 個欄位的暫存資料`;
       if (skippedCount > 0) {
         message += `，${skippedCount} 個欄位因不存在而略過`;
+      }
+      if (lockedCount > 0) {
+        message += `，${lockedCount} 個已簽名鎖住的欄位沒有覆蓋`;
       }
       ElMessage.success(message);
       importDrawer.show = false;

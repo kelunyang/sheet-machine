@@ -56,12 +56,14 @@
           :column="column"
           :column-db="columnDB"
           :enable-modify="false"
+          show-value
         />
         <template v-if="!signed">
           <el-alert :title="'請在灰框內簽下「' + signName + '」的簽名'" type="warning" show-icon>
             <template #default>
               <span style="font-size: 1.5em">
-                請注意，簽名需親簽（或得到授權），否則可能違反刑法217條偽造署押罪
+                <span v-if="signHint !== ''" v-html="HTMLConverter(signHint)"></span>
+              請注意，簽名需親簽（或得到授權），否則可能違反刑法217條偽造署押罪
               </span>
             </template>
           </el-alert>
@@ -136,6 +138,8 @@ const errorMessage = ref('');
 const sheetName = ref('');
 const comment = ref('');
 const signName = ref('');
+// 簽名欄位模式（Phase 32）：問卷管理者寫給關主的說明（簽名欄的 content，markdown）
+const signHint = ref('');
 const maskedPkey = ref('');
 const expireAt = ref(0);
 const inviteCreatedAt = ref(0);
@@ -177,6 +181,7 @@ async function open(result) {
   sheetName.value = result.sheetName;
   comment.value = result.comment;
   signName.value = result.signName;
+  signHint.value = result.signHint || '';
   maskedPkey.value = result.maskedPkey;
   expireAt.value = result.expireAt;
   // 舊後端沒回這個欄位時退化為 0，時間軸整個不顯示

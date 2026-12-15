@@ -55,6 +55,58 @@
       <span v-if="column.savedContent" class="ticket-number">{{ column.savedContent }}</span>
       <span v-else class="captionWord">（送出後系統會發給你號碼）</span>
     </div>
+    <!-- 簽名欄（C-W，Phase 32）：關主在這裡簽，簽完這一段就鎖住。按鈕交給 App（要開簽名 drawer、打 RPC）；
+         沒有 signInfo（受邀者的唯讀畫面）只顯示說明 -->
+    <div v-if="formatDetector('W', 'C', column)" class="xs12 breakword sign-field">
+      <div v-if="column.content" class="sign-field__hint" v-html="htmlConverter(column.content)"></div>
+      <template v-if="signInfo">
+        <template v-if="signInfo.status === 'signed'">
+          <img v-if="signInfo.image" :src="signInfo.image" :alt="column.name + '的簽名'" class="savedSignatureImg" />
+          <div class="captionWord">
+            <el-icon class="el-icon--left"><i class="fa-solid fa-lock"></i></el-icon>
+            {{ signInfo.source === 'local' ? '已在這台裝置簽名' : '已由 ' + signInfo.email + ' 遠端簽名' }}，上方這一關的內容已鎖住
+          </div>
+          <el-button v-if="!signInfo.readonly" size="large" type="danger" plain :loading="signInfo.busy" @click="emitSign('clear')">
+            <el-icon class="el-icon--left"><i class="fa-solid fa-eraser"></i></el-icon>清除簽名
+          </el-button>
+        </template>
+        <template v-else-if="signInfo.status === 'pending'">
+          <div class="captionWord">
+            已邀請 {{ signInfo.email }} 遠端簽名（有效至 {{ dateConverter(signInfo.expireAt) }}），等待關主簽名中；這段期間上方內容鎖住
+          </div>
+          <div v-if="!signInfo.readonly" class="sign-field__actions">
+            <el-button size="large" type="primary" :loading="signInfo.busy" @click="emitSign('refresh')">
+              <el-icon class="el-icon--left"><i class="fa-solid fa-arrows-rotate"></i></el-icon>更新簽名狀態
+            </el-button>
+            <el-button size="large" type="info" :loading="signInfo.busy" @click="emitSign('revoke')">撤回邀請</el-button>
+          </div>
+        </template>
+        <template v-else>
+          <div v-if="signInfo.status === 'expired'" class="alertWord">
+            寄給 {{ signInfo.email }} 的遠端簽名邀請已過期，可以重新寄或改在這台裝置簽
+          </div>
+          <el-button
+            v-if="!signInfo.readonly"
+            size="large"
+            type="primary"
+            :disabled="!signInfo.canSign"
+            :loading="signInfo.busy"
+            @click="emitSign('sign')"
+          >
+            <el-icon class="el-icon--left"><i class="fa-solid fa-signature"></i></el-icon>簽名
+          </el-button>
+          <div v-if="signInfo.reason" class="captionWord">{{ signInfo.reason }}</div>
+        </template>
+      </template>
+      <div v-else class="captionWord">（關主簽名欄）</div>
+    </div>
+    <!-- 鎖住的作答欄（簽名欄位模式）與受邀者的唯讀畫面：輸入框收起來，把答案攤出來給人看 -->
+    <div v-if="showValueBox" class="xs12 breakword locked-value">
+      <div class="locked-value__text">{{ valueText }}</div>
+      <div v-if="lockReason !== ''" class="captionWord">
+        <el-icon class="el-icon--left"><i class="fa-solid fa-lock"></i></el-icon>{{ lockReasonText(lockReason) }}
+      </div>
+    </div>
     <!-- 作答欄（type=F）：答案來源切換器（預設值／你上次的／暫存／你現在填的，切了就自動帶入） -->
     <FieldValueSwitch
       v-if="formatDetector('', 'F', column)"
@@ -212,6 +264,8 @@
 <script setup>
 import { computed } from 'vue';
 import { htmlConverter } from '../utils/markdown';
+import { dateConverter } from '../utils/formatters';
+import { lockReasonText } from '../utils/signFields';
 import {
   formatDetector,
   formatHelper,
@@ -233,10 +287,41 @@ const props = defineProps({
   // 整份 columnDB：群組驗證與 C-S 計算欄需要
   columnDb: { type: Array, required: true },
   enableModify: { type: Boolean, default: false },
+  // 簽名欄位模式（Phase 32）：這一題被哪一種鎖住（'signed'|'pending'|'order'，'' ＝沒鎖）。
+  // 鎖住時呼叫端同時傳 enableModify=false 收起輸入框，這裡把答案攤出來
+  lockReason: { type: String, default: '' },
+  // 唯讀畫面也要看得到答案（受邀關主的畫面）：沒有鎖頭說明
+  showValue: { type: Boolean, default: false },
+  // 簽名欄（C-W）的狀態與按鈕可用性：{ status, source, email, expireAt, image, canSign, reason, readonly, busy }
+  signInfo: { type: Object, default: null },
 });
 
-// upload-file 帶 { column, file }：選到檔案就交給 App 上傳（App 握有 token 與目前問卷）
-const emit = defineEmits(['query-pc', 'upload-file', 'multi-select']);
+// upload-file 帶 { column, file }：選到檔案就交給 App 上傳（App 握有 token 與目前問卷）；
+// sign-action 帶 { action: 'sign'|'clear'|'revoke'|'refresh', column }
+const emit = defineEmits(['query-pc', 'upload-file', 'multi-select', 'sign-action']);
+
+function emitSign(action) {
+  emit('sign-action', { action, column: props.column });
+}
+
+const showValueBox = computed(
+  () => formatDetector('', 'F', props.column) && (props.lockReason !== '' || props.showValue)
+);
+// 攤出來的答案：檔案欄的值是 fileID／哨兵，看不懂，改說人話
+const valueText = computed(() => {
+  const column = props.column;
+  const value = column.value;
+  if (formatDetector('F', 'F', column)) {
+    if (value === REUSE_LAST_FILE) return '沿用上次上傳的檔案';
+    if (value === '無資料') return '無資料';
+    return value !== '' && value !== null && value !== undefined ? '已附上檔案' : '（沒有檔案）';
+  }
+  if (value === '' || value === null || value === undefined || (typeof value === 'number' && isNaN(value))) {
+    return '（未填）';
+  }
+  if (formatDetector('U', 'F', column)) return value.toString().split(';').join('、');
+  return value.toString();
+});
 
 // 計算欄（C-S）的顯示結果（Phase 30）：computeCalcColumn 永遠不丟例外，
 // 設定有誤回 { ok: false, error }——在 render 裡丟例外會整頁白畫面
@@ -303,6 +388,33 @@ function validate() {
 </script>
 
 <style scoped>
+/* 簽名欄（Phase 32）與鎖住題目的答案框：配色走全域變數 */
+.sign-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--el-color-primary);
+  border-radius: 6px;
+}
+.sign-field__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sign-field__actions .el-button + .el-button {
+  margin-left: 0;
+}
+.locked-value {
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+}
+.locked-value__text {
+  font-size: 1.2em;
+  white-space: pre-wrap;
+}
+
 /* 計算欄設定有誤時的提示（Phase 30）：配色走全域變數，不寫死 hex */
 .calc-error {
   color: var(--el-color-danger);

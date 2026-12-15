@@ -415,6 +415,8 @@ email、expireAt(ms, = min(發出後7天, dueDate))、status（pending/signed；
 欄位 L-N（OTP 暫時狀態）：otpHash（SHA-256(otp+邀請碼)，列上不存明碼）、
 otpExpireAt(ms)、otpAttempts；舊 11 欄列讀到空值一律視為「無有效 OTP」（不搬遷資料），
 重發/換 email 時一併清空，比對成功即作廢（單次使用）。
+欄位 O（Phase 32）：segmentHash——簽名欄位模式下，簽名（或寄邀請）當下那一關那一段答案的雜湊；
+傳統模式與舊的 14 欄列為空白。
 primaryValue 落地帶 `📝` 前綴（2026-09-17，`inviteRowOf_` 加、`parseInviteRow_` 剝），
 防試算表把 `011310` 吃成 `11310`；程式裡流動的 `invite.primaryValue` 一律是原值（見 issue.md）。
 
@@ -432,7 +434,8 @@ primaryValue 落地帶 `📝` 前綴（2026-09-17，`inviteRowOf_` 加、`parseI
 
 | RPC | 憑證 | 說明 |
 |------|------|------|
-| `sendInvite(refer, record, token, signName, email)` | 填寫者 JWT | 發=重發=換email 同一支（同列 upsert 新 token）；先強制 `saveDraftForInvite` 上雲 |
+| `sendInvite(refer, record, token, signName, email, force, segmentValues)` | 填寫者 JWT | 發=重發=換email 同一支（同列 upsert 新 token）；先強制 `saveDraftForInvite` 上雲。簽名欄位模式：signName＝簽名欄 ID、segmentValues 算那一段雜湊、嚴格模式要上一關已簽 |
+| `saveFieldSignature(refer, record, token, columnID, blob, segmentValues)` | 填寫者 JWT | 簽名欄位模式（Phase 32）：關主在這台裝置簽，簽完當下存 Drive＋append 一列 signed（A 欄字面 `本機簽名`、email 空白、O 欄那一段雜湊）。已簽／遠端邀請等待中拒絕；嚴格模式要上一關已簽 |
 | `revokeInvite(refer, record, token, signName, force)` | 填寫者 JWT | 見 signed 且 !force 不刪、回最新狀態讓前端二段確認 |
 | `listInvites(refer, record, token)` | 填寫者 JWT | 各格狀態；signed 附 base64 內嵌簽名圖 |
 | `requestInviteOtp(token)` | 邀請碼 | 驗邀請碼後寄 6 位數 OTP 到邀請列登記信箱（hash 落地、60 秒節流、配額檢查）；回 maskedEmail |
@@ -450,6 +453,21 @@ primaryValue 落地帶 `📝` 前綴（2026-09-17，`inviteRowOf_` 加、`parseI
    簽名圖內嵌一律走 `signatureDataUrl_`（私有函數，絕不做成收 fileID 的 RPC）
 
 送出成功後該使用者的全部邀請列會在 Lock 內清除（token 用畢即焚）。
+
+### 簽名欄位模式（Phase 32，程序單）
+
+問卷列表 Q 欄＝寬鬆／嚴格時，簽名不在送出後做，改在對照表單的簽名欄（C-W）上：
+
+- **分段**：每個簽名欄擔保「上一個簽名欄之後到自己」的作答欄（`signSegmentIds_`／前端 `segmentIdsOf`），
+  最後一個簽名欄之後沒人擔保。前端 `utils/signFields.js` 的 `fieldSignLayout` 由 `inviteStates`
+  導出哪些題目鎖住（已簽、遠端邀請等待中；嚴格模式另鎖「前面還有關沒簽」的題目）與每一關的「簽名」能不能按。
+  鎖住的題目 FormField 收起輸入框、攤出答案（`lockReason`）。
+- **入口**：欄位上的「簽名」打開同一個簽名 drawer（`fieldSignColumn` 非 null＝單格模式，底部改「簽好了／取消」，
+  工具列「遠端簽名」改寄這一關的邀請）；「清除簽名」走 `revokeInvite(force)`，只清這一關。
+- **後端防線**：簽名當下記下那一段答案的雜湊；`writeRecord_` 的 `resolveFieldSignatures_` 要求每一關 signed
+  且雜湊相符，fileID 從 `_invites` 查出寫進簽名欄自己的格子（D 欄留空）。畫面上的鎖只是防呆，
+  繞過它改了內容會在送出時被擋。
+- 送出後簽名同樣 consumed，回來修改要重簽（同傳統模式）。
 
 ## 登入防枚舉（2026-07 Phase 21）
 

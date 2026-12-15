@@ -3126,7 +3126,7 @@ PDF 上、`console.warn` 記一筆；「檢查問卷格式」會事先警告。�
 
 ---
 
-## Phase 32：簽名欄位（程序單）——欄位內簽名／清除＋簽完即鎖定（2026-12-14 設計討論中）
+## Phase 32：簽名欄位（程序單）——欄位內簽名／清除＋簽完即鎖定（2026-12-14 設計定案；同日實作完成，未部署——待端對端實機驗證）
 
 ### 動機
 
@@ -3186,6 +3186,50 @@ PDF 上、`console.warn` 記一筆；「檢查問卷格式」會事先警告。�
 - **周邊**：`tools/export.js` 輸出時把 `W` 欄的 fileID 轉成連結（同檔案欄）；檢查器新增規則：Q 欄是傳統卻有 `W` 欄、
   Q 欄是欄位模式卻沒有 `W` 欄或 G 欄還有值＝錯誤；`W` 的 content 空白＝警告。
 - **文件**：dataformat.md（問卷列表 Q 欄、format 表）、struct.md（簽名機制）、issue.md（簽完即鎖的理由）、README、CLAUDE.md。
+
+### 實作紀錄（2026-12-14）
+
+**跟上面草案不同的地方**
+
+- **簽名欄用 type C＋format W，不是 type F**：比照號碼欄（C-K）。type F 會被當成作答題，暫存、答案來源切換、必填檢查、
+  送出前差異都會套上去，簽名欄全用不到。C-W 因此成為第二種會寫進紀錄表的 C 欄（issue.md 已更新）。
+- **後端加了內容雜湊比對**（草案沒寫）：簽名（或寄遠端邀請）當下把那一段答案算成雜湊，記在 `_invites` 第 15 欄；
+  送出時用送出的答案重算，不同就擋下。沒有這一步，「簽完即鎖」只是畫面上的鎖，改得掉。第 15 欄就是這個雜湊，
+  草案說的「來源」欄沒有加——本機簽的列 A 欄寫字面 `本機簽名`，`listInvites` 據此回 `source`。
+- **drawer 沒有拆成 `SignatureDrawer.vue`**：原本的簽名 drawer 加一個 `fieldSignColumn` 狀態，非 null 就是「只簽這一格」
+  （標題、說明、底部按鈕跟著換），傳統模式的畫面一行沒動。拆元件風險大、這次不必要。
+- **遠端邀請的受邀者畫面沒有改成「從欄位按鈕簽」**：維持原本受邀者畫面（唯讀問卷＋最下方簽名板），只把格名換成欄位名稱、
+  帶出簽名欄的說明。
+- **受邀者唯讀畫面現在會攤出答案**（草案沒寫，順手修）：原本唯讀時輸入框整個收起來，遠端關主看不到任何答案。
+  傳統模式的遠端簽名也一起受惠。
+- **鎖住的題目怎麼擋其他改值路徑**：答案來源切換跟著輸入框一起停用；匯入暫存檔略過鎖住的題目；**線上暫存還原不略過**
+  （換裝置時要靠它拿回簽名當下的內容）。清除暫存答案會重新載入，內容回到原值的話送出時會被雜湊擋下並說明。
+
+**新增／改動**
+
+- `src/Code.js`：`listValues_` 依欄數讀到 Q；`getQList_` 回 `signMode`；簽名欄位一節（`signModeOf_`、`signSegmentIds_`、
+  `signSegmentHash_`、`fieldSignGateError_`、`resolveFieldSignatures_`、`decodeSignaturePng_`、RPC `saveFieldSignature`）；
+  `sendInvite` 多收 `segmentValues`；`listInvites` 回 `source`；`inviteeLogin` 回欄位名稱與說明；`writeRecord_` 簽名欄裁決；
+  PDF `{{簽名欄ID}}` 插簽名圖；`_invites` 15 欄。
+- 前端：`utils/signFields.js`（分段鎖、寬鬆／嚴格、按鈕可用性）；`useInvites` 加 `saveFieldSignature`／`clearFieldSignature`；
+  `FormField` 加簽名欄區塊、`lockReason`／`showValue` 答案框；`App.vue` 接線（登入即查簽名狀態、送出前檢查每一關都簽了、
+  欄位模式不亂數出題）；`TempTransferDrawers` 匯入略過鎖住的題目；`InviteeSignDialog` 顯示答案與說明。
+- `tools/export.js`：問卷列表 17 欄、設定對話框加「簽名模式」、檢查器規則（Q 欄值、傳統卻有簽名欄、欄位模式沒簽名欄／
+  G 欄有值／開亂數、簽名欄沒說明／上方沒題目）、匯出把簽名欄 fileID 轉連結且不被名冊蓋掉、PDF 檢查認得 `{{簽名欄ID}}`
+  （順手修 Phase 33 漏掉的：PDF 檢查原本說號碼欄「沒有可印的值」，其實印得出來）。
+- 測試：`tests/signField.test.js`（後端 24 例）、`tests/signFields.test.js`（前端鎖定規則 13 例）、
+  `tests/signFieldChecker.test.js`（檢查器 9 例）、`tests/invites.test.js` 改成 15 欄。全套 39 檔 724 例通過；
+  拿掉雜湊比對與嚴格順序檢查時有 3 例失敗（確認測試真的守得住）。
+
+**待人工驗收（實機）**
+
+1. 寬鬆：填第一段 → 按「簽名」→ 關主簽 → 第一段變唯讀並顯示答案；第二段還能填；清除第一關後第一段可改、第二關的簽名還在。
+2. 嚴格：第二關的「簽名」在第一關簽完前不能按，下面的題目鎖住；簽完依序開放。
+3. 換一台裝置登入：載入線上暫存 → 簽過的段落內容正確 → 能送出；不載入 → 送出被擋、訊息說明清楚。
+4. 遠端邀請：從簽名 drawer 寄出 → 那一段鎖住 → 受邀者畫面看得到答案和說明 → 簽完回來按「更新簽名狀態」→ 送出。
+5. 送出後重新登入：每一關都回到未簽，要重簽。
+6. 匯出、PDF `{{簽名欄ID}}`、回條信的簽名連結。
+7. iPad（iPadOS 13）上從欄位打開簽名 drawer：簽名板尺寸正確（填寫 drawer 沒關，簽名 drawer 疊在上面）。
 
 ---
 

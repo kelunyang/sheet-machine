@@ -210,8 +210,10 @@ function sheetCreatedAt_(referSSID) {
 // 問卷列表讀到 P 欄「輸出PDF」（Phase 31）。舊表可能只有 15 欄（A~O）——對它直接
 // getRange("A:P") 會丟「範圍超出工作表」讓整站掛掉，所以依實際欄數決定讀到哪；
 // 15 欄的表讀出來 row[15] 是 undefined，一律經 pdfTemplateOf_ 取值。只用到 A~O 的讀取點不必改
+// Phase 32 再加 Q 欄「簽名模式」：同樣依欄數決定，16 欄的表讀出來 row[16] 是 undefined，一律經 signModeOf_ 取值
 function listValues_(listSheet) {
-  return listSheet.getRange(listSheet.getMaxColumns() >= 16 ? "A:P" : "A:O").getValues();
+  let maxColumns = listSheet.getMaxColumns();
+  return listSheet.getRange(maxColumns >= 17 ? "A:Q" : (maxColumns >= 16 ? "A:P" : "A:O")).getValues();
 }
 
 function getQList_() {
@@ -241,7 +243,9 @@ function getQList_() {
               writeAllowed: row[13].toString().trim() === "是" ? true : false,
               randomQ: row[14].toString().trim() === "是" ? true : false,
               // P 欄有範本 ID＝這份問卷送出後產生 PDF（只給布林，範本 ID 不必傳到前端）
-              pdfEnabled: pdfTemplateOf_(row) !== ""
+              pdfEnabled: pdfTemplateOf_(row) !== "",
+              // Q 欄簽名模式（Phase 32）：傳統／寬鬆／嚴格；空白或看不懂的值一律當傳統
+              signMode: signModeOf_(row)
             });
           }
         }
@@ -596,9 +600,10 @@ const INVITE_HEADER = [
   'token 邀請碼', 'referSSID 問卷表ID', 'recordSSID 紀錄表ID', 'primaryValue 填寫者主鍵',
   'signName 簽名格', 'email 受邀信箱', 'expireAt 到期(ms)', 'status 狀態', 'fileID 簽名檔ID',
   'createdAt 建立(ms)', 'updatedAt 更新(ms)', 'otpHash 驗證碼雜湊', 'otpExpireAt 驗證碼到期(ms)',
-  'otpAttempts 錯誤次數'
+  'otpAttempts 錯誤次數', 'segmentHash 簽名時內容雜湊'
 ];
-const INVITE_SHEET_COLS = 14;
+// Phase 32 在尾端加第 15 欄（簽名欄位這一段答案的雜湊）；舊的 14 欄列讀出來第 15 格是空的，照樣認得
+const INVITE_SHEET_COLS = 15;
 // 邀請信有效期預設 7 天（分鐘為單位，10080）；管理者可用 ScriptProperties 的
 // inviteTtlMinutes（分鐘）覆寫，未設或非正整數即退回此預設
 const INVITE_TTL_DEFAULT_MINUTES = 7 * 24 * 60;
@@ -678,7 +683,8 @@ function inviteRowOf_(invite) {
     invite.updatedAt,
     invite.otpHash === undefined ? "" : invite.otpHash,
     invite.otpExpireAt === undefined ? 0 : invite.otpExpireAt,
-    invite.otpAttempts === undefined ? 0 : invite.otpAttempts
+    invite.otpAttempts === undefined ? 0 : invite.otpAttempts,
+    invite.segmentHash === undefined ? "" : invite.segmentHash
   ];
 }
 
@@ -699,7 +705,8 @@ function parseInviteRow_(row) {
     updatedAt: parseInt(row[10].toString()),
     otpHash: row[11] === undefined ? "" : row[11].toString(),
     otpExpireAt: otpExpireAt,
-    otpAttempts: otpAttempts
+    otpAttempts: otpAttempts,
+    segmentHash: row[14] === undefined || row[14] === null ? "" : row[14].toString()
   };
 }
 
@@ -1061,10 +1068,10 @@ function rebuildDraftSpreadsheet_() {
   }
 }
 
-// 清單分頁裡（referSSID, recordSSID）對應的那一列（A:O）；找不到回 null
+// 清單分頁裡（referSSID, recordSSID）對應的那一列（依欄數讀到 O／P／Q，見 listValues_）；找不到回 null
 function listRowFor_(referSSID, recordSSID) {
   let listSS = SpreadsheetApp.openById(appProperties.getProperty('listSheetID'));
-  let listArr = listSS.getSheets()[0].getRange("A:O").getValues();
+  let listArr = listValues_(listSS.getSheets()[0]);
   let rows = _.filter(listArr, (sheet) => {
     return sheet[1].toString().trim() === referSSID && sheet[2].toString().trim() === recordSSID;
   });
@@ -1094,7 +1101,10 @@ function buildReadonlyHeaders_(referSSID, primaryValue) {
 // 發邀請＝重發＝換 Email 同一支：對（本人, 簽名格）append 新 token 快照（舊 token 因非該格最新列自動失效）。
 // signed 的格預設拒絕（回最新狀態讓前端二段確認），force=true 才作廢舊簽名檔重發——
 // 簽名必須出自受邀者本人，「簽得不滿意」的救濟是請對方重簽，不是填寫者本機代簽
-function sendInvite(referSSID, recordSSID, token, signName, email, force) {
+// Phase 32 簽名欄位模式：signName＝簽名欄（C-W）的欄位 ID，segmentValues＝填寫者此刻的答案 [{id, value}]，
+// 伺服器只取這一關那一段算雜湊記在邀請列上（受邀者看到的線上暫存就是這一刻存的），送出時比對；
+// 嚴格模式另外檢查上一關已經簽好。傳統模式 segmentValues 不用
+function sendInvite(referSSID, recordSSID, token, signName, email, force, segmentValues) {
   return logged_('sendInvite', () => {
     if(!draftEnabled_()) { return { success: false, message: "線上暫存未啟用，無法使用簽名邀請" }; }
     let claims = authByToken_(referSSID, token);
@@ -1105,8 +1115,20 @@ function sendInvite(referSSID, recordSSID, token, signName, email, force) {
     let dueDate = parseInt(listRow[3].toString());
     if(now > dueDate) { return { success: false, message: "表單已過期，無法發出邀請" }; }
     if(listRow[13].toString().trim() === "否") { return { success: false, message: "表單已關閉，無法發出邀請" }; }
-    let signNames = listRow[6].toString().trim() === "" ? [] : listRow[6].toString().trim().split(";");
-    if(!_.includes(signNames, signName)) { return { success: false, message: "這份表單沒有「" + signName + "」這個簽名格" }; }
+    let signMode = signModeOf_(listRow);
+    let signLabel = signName;
+    let segmentHash = "";
+    let headers = null;
+    if(isFieldSignMode_(signMode)) {
+      headers = getHeaders(referSSID);
+      let signColumn = _.find(signColumnsOf_(headers), (column) => column.id === signName);
+      if(signColumn === undefined) { return { success: false, message: "這份表單沒有這個簽名欄" }; }
+      signLabel = signColumn.name;
+      segmentHash = signSegmentHash_(signSegmentIds_(headers, signName), signValueMapOf_(segmentValues));
+    } else {
+      let signNames = listRow[6].toString().trim() === "" ? [] : listRow[6].toString().trim().split(";");
+      if(!_.includes(signNames, signName)) { return { success: false, message: "這份表單沒有「" + signName + "」這個簽名格" }; }
+    }
     if(!/^\w+((-\w+)|(\.\w+))*@[A-Za-z0-9]+((\.|-)[A-Za-z0-9]+)*\.[A-Za-z]+$/.test(email)) {
       return { success: false, message: "Email 格式錯誤" };
     }
@@ -1119,6 +1141,13 @@ function sendInvite(referSSID, recordSSID, token, signName, email, force) {
     lock.waitLock(10000);
     try {
       let sheet = inviteSheet_();
+      if(headers !== null) {
+        let userInvites = latestInvites_(sheet).filter((inv) => {
+          return inv.referSSID === referSSID && inv.primaryValue === claims.pkey;
+        });
+        let gateError = fieldSignGateError_(signMode, signColumnsOf_(headers), userInvites, signName, now);
+        if(gateError !== "") { return { success: false, message: gateError }; }
+      }
       let existing = latestInviteForCell_(sheet, referSSID, claims.pkey, signName);
       let createdAt = now;
       if(existing !== null) {
@@ -1162,7 +1191,8 @@ function sendInvite(referSSID, recordSSID, token, signName, email, force) {
         // 不是清空舊資料——舊快照原樣留在表上，只是因非最新列而失效（superseded）
         otpHash: '',
         otpExpireAt: 0,
-        otpAttempts: 0
+        otpAttempts: 0,
+        segmentHash: segmentHash
       };
       sheet.appendRow(inviteRowOf_(invite)); // 純 append：一律新增快照，永不覆寫舊列
     } finally {
@@ -1178,7 +1208,7 @@ function sendInvite(referSSID, recordSSID, token, signName, email, force) {
     sendLoggedEmail_(
       { referSSID: referSSID, type: 'invite', subject: inviteSubject, recipient: email, pkey: claims.pkey },
       [email, replyEmail, inviteSubject,
-        "您好：\n" + maskString(claims.pkey) + " 邀請您在表單「" + formTitle + "」中簽署「" + signName + "」欄位。\n\n" +
+        "您好：\n" + maskString(claims.pkey) + " 邀請您在表單「" + formTitle + "」中簽署「" + signLabel + "」欄位。\n\n" +
         "為了郵件安全，本信不附網址。請向邀請您的填寫者索取表單網站網址，\n" +
         "開啟網站後選擇「我有簽名邀請碼」，貼上這組邀請碼：\n" + inviteToken + "\n\n" +
         "貼上邀請碼後，系統會再寄一組 6 位數的一次性驗證碼到這個信箱，\n" +
@@ -1254,7 +1284,9 @@ function listInvites(referSSID, recordSSID, token) {
         signName: rows[i].signName,
         email: rows[i].email,
         expireAt: rows[i].expireAt,
-        status: status
+        status: status,
+        // 簽名欄位模式（Phase 32）可以在本機簽：前端據此顯示「在這台裝置簽的」還是「由誰遠端簽的」
+        source: rows[i].token === LOCAL_SIGN_TOKEN ? 'local' : 'invite'
       };
       if(status === 'signed' && rows[i].fileID !== "") {
         item.image = signatureDataUrl_(rows[i].fileID);
@@ -1378,19 +1410,23 @@ function inviteeLogin(token, otp) {
       lock.releaseLock();
     }
     let status = inviteStatusFor_(invite, resolved.now);
+    let readonlyHeaders = buildReadonlyHeaders_(invite.referSSID, invite.primaryValue);
+    // 簽名欄位模式（Phase 32）的邀請格名是欄位 ID：畫面上改顯示欄位名稱，並帶出給關主看的說明
+    let signColumn = _.find(readonlyHeaders, (column) => isSignColumn_(column) && column.id === invite.signName);
     let result = {
       sheetName: resolved.listRow[0].toString().trim(),
       comment: resolved.listRow[7].toString().trim(),
       refer: invite.referSSID,
       record: invite.recordSSID,
       dueDate: resolved.dueDate,
-      signName: invite.signName,
+      signName: signColumn === undefined ? invite.signName : signColumn.name,
+      signHint: signColumn === undefined ? "" : signColumn.content,
       expireAt: invite.expireAt,
       // 邀請發出時間：受邀者畫面生命週期時間軸的起點（重發沿用原值，起點不跳動）
       inviteCreatedAt: invite.createdAt,
       maskedPkey: maskString(invite.primaryValue),
       alreadySigned: status === 'signed',
-      headers: buildReadonlyHeaders_(invite.referSSID, invite.primaryValue),
+      headers: readonlyHeaders,
       sessionToken: issueInviteSession_(invite, resolved.now, resolved.dueDate)
     };
     // 填寫者最新草稿（Phase 20：smd1 密文後端解不開，疊草稿移到受邀者前端）：
@@ -2285,7 +2321,7 @@ function resolveReuseFileId_(userRecord, pos) {
 // 而且**沒號碼的人連登入都擋**（連鎖問卷：要先完成前一份才能進來）。
 // 號碼＝發號日 MMDD＋當日流水號（每天從 1 開始、補滿 3 位），例 1214-005。
 // 號碼不回收：同一份問卷、同一個人只發一次，重新送出、換裝置登入都是原本的號碼。
-// C-K 是**唯一會寫進紀錄表的 C 欄**：值由伺服器產生、前端傳什麼都不理（不是使用者答案，所以不怕偽造）。
+// C-K 與簽名欄 C-W（Phase 32）是**僅有兩種會寫進紀錄表的 C 欄**：值由伺服器產生、前端傳什麼都不理（不是使用者答案，所以不怕偽造）。
 // `_tickets` 分頁（draftSheetID 試算表）純 append、凍結表頭；保護邊界同 _logins＝存明文主鍵（帶 📝），
 // draftSheetID 永不對外分享。draftSheetID 未設＝發號／帶入一律擋下（號碼機不能靜默降級成沒有號碼）。
 // 離線重建（rebuildDraftSpreadsheet_）對認不得的分頁原樣複製，_tickets 一列不少。
@@ -2430,6 +2466,200 @@ function assignTicketColumns_(headers, referSSID, pkey, listArr, nowMs) {
   return { ticket: shown };
 }
 
+// ===== 簽名欄位（Phase 32，程序單）=====
+// 問卷列表 Q 欄「簽名模式」：空白／傳統＝原本「填完按送出、最後一次簽完」（G 欄格名）；寬鬆／嚴格＝簽名欄位模式——
+// 對照表單的簽名欄（type C＋format W）排在哪，就在哪裡簽。每個簽名只擔保、只鎖住自己這一段：
+// 上一個簽名欄之後（沒有就從第一題）到它自己之間的作答欄。最後一個簽名欄之後的題目沒有人擔保。
+// 簽名存在 _invites（格名＝欄位 ID），在這台裝置簽的列 token 欄放 LOCAL_SIGN_TOKEN——不是 64-hex，
+// 任何拿邀請碼查列的路徑都碰不到它。簽名當下把這一段的答案算成雜湊記在第 15 欄，送出時用送出的答案重算比對：
+// 簽完之後內容被改過（換裝置沒載入暫存、或繞過畫面上的鎖）就擋下，要清掉那一關重簽。
+// 用 type C 不用 type F：比照號碼欄（C-K），作答欄的暫存、答案來源切換、必填檢查、差異對照都用不到它
+const SIGN_MODE_LIST_COL = 16; // 問卷列表 Q 欄（0-based）
+const SIGN_MODE_TRADITIONAL = '傳統';
+const SIGN_MODE_LOOSE = '寬鬆';
+const SIGN_MODE_STRICT = '嚴格';
+const LOCAL_SIGN_TOKEN = '本機簽名';
+
+function signModeOf_(listRow) {
+  let raw = listRow === null || listRow === undefined ? undefined : listRow[SIGN_MODE_LIST_COL];
+  let value = raw === undefined || raw === null ? "" : raw.toString().trim();
+  return value === SIGN_MODE_LOOSE || value === SIGN_MODE_STRICT ? value : SIGN_MODE_TRADITIONAL;
+}
+
+function isFieldSignMode_(mode) {
+  return mode === SIGN_MODE_LOOSE || mode === SIGN_MODE_STRICT;
+}
+
+function isSignColumn_(column) {
+  return formatDetector('W', 'C', column);
+}
+
+// 簽名欄依對照表單的欄序排（前端亂數出題在簽名欄位模式下不生效）
+function signColumnsOf_(headers) {
+  return _.sortBy(_.filter(headers, isSignColumn_), 'pos');
+}
+
+// 某簽名欄擔保的那一段：上一個簽名欄（不含）到它自己之間的作答欄（type F），依欄序。不是簽名欄回 null
+function signSegmentIds_(headers, columnID) {
+  let signColumns = signColumnsOf_(headers);
+  let index = _.findIndex(signColumns, (column) => column.id === columnID);
+  if(index === -1) { return null; }
+  let from = index === 0 ? -1 : signColumns[index - 1].pos;
+  let to = signColumns[index].pos;
+  let inSegment = _.filter(headers, (column) => {
+    return formatDetector('', 'F', column) && column.pos > from && column.pos < to;
+  });
+  return _.map(_.sortBy(inSegment, 'pos'), 'id');
+}
+
+// 答案統一轉成文字再算雜湊：簽名時與送出時都經過這一支，數字 5 與 "5"、null 與 "" 算出來一樣
+function signValueText_(value) {
+  if(value === undefined || value === null) { return ""; }
+  if(typeof value === 'number' && isNaN(value)) { return ""; }
+  return value.toString();
+}
+
+// 前端傳來的 [{id, value}]（送出時的整份 record 也是這個形狀）→ { 欄位ID: 文字 }；形狀不對的項目略過
+function signValueMapOf_(values) {
+  let map = Object.create(null);
+  if(!Array.isArray(values)) { return map; }
+  for(let i=0; i<values.length; i++) {
+    let item = values[i];
+    if(item !== null && typeof item === 'object' && typeof item.id === 'string') {
+      map[item.id] = signValueText_(item.value);
+    }
+  }
+  return map;
+}
+
+function signSegmentHash_(ids, valueMap) {
+  let pairs = (ids || []).map((id) => [id, hasOwn_(valueMap, id) ? valueMap[id] : ""]);
+  return Utilities.base64Encode(
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, JSON.stringify(pairs))
+  );
+}
+
+// 簽這一關之前的檢查（在這台裝置簽、寄遠端邀請共用）。可以簽回 ""，否則回給使用者看的原因。
+// 嚴格模式只看「上一關」：清掉前面某一關不會讓後面已簽的關失效（每一關只擔保自己那一段），
+// 送出時每一關都要簽好，被清掉的那一關一定會補簽
+function fieldSignGateError_(mode, signColumns, invites, columnID, nowMs) {
+  let index = _.findIndex(signColumns, (column) => column.id === columnID);
+  if(index === -1) { return "這份表單沒有這個簽名欄"; }
+  if(mode === SIGN_MODE_STRICT && index > 0) {
+    let previous = signColumns[index - 1];
+    let previousInvite = _.find(invites, (invite) => invite.signName === previous.id);
+    if(inviteStatusFor_(previousInvite, nowMs) !== 'signed') {
+      return "「" + previous.name + "」還沒簽名：這份問卷要照順序簽，請先完成上一關";
+    }
+  }
+  return "";
+}
+
+// 送出時的簽名欄裁決（純函數）：每一關都要是 signed，而且這一段送出的答案要跟簽名當下一樣。
+// 回 { errors: [給使用者的訊息], fileIds: { 欄位ID: 簽名檔 fileID } }
+function resolveFieldSignatures_(headers, invites, valueMap, nowMs) {
+  let errors = [];
+  let fileIds = {};
+  let signColumns = signColumnsOf_(headers);
+  for(let i=0; i<signColumns.length; i++) {
+    let column = signColumns[i];
+    let invite = _.find(invites, (inv) => inv.signName === column.id);
+    let status = inviteStatusFor_(invite, nowMs);
+    if(status === 'pending') {
+      errors.push("「" + column.name + "」的遠端簽名邀請還在等關主完成，請等對方簽完（或撤回邀請改在這台裝置簽）再送出");
+    } else if(status !== 'signed') {
+      errors.push("「" + column.name + "」還沒簽名，無法送出");
+    } else if(invite.segmentHash !== signSegmentHash_(signSegmentIds_(headers, column.id), valueMap)) {
+      errors.push("「" + column.name + "」簽名之後，這一關的內容跟簽名時不一樣（換了裝置卻沒有載入線上暫存，或內容被改過）：" +
+        "請先載入線上暫存再送出，或清除這一關的簽名、請關主重新簽名");
+    } else {
+      fileIds[column.id] = invite.fileID;
+    }
+  }
+  return { errors: errors, fileIds: fileIds };
+}
+
+// 簽名圖 dataURL → bytes；不是 PNG、解不開或太大回 null
+function decodeSignaturePng_(blobDataURL) {
+  if(typeof blobDataURL !== "string" || !/^data:image\/png;base64,/.test(blobDataURL)) { return null; }
+  let bytes;
+  try {
+    bytes = Utilities.base64Decode(blobDataURL.split(",")[1]);
+  } catch {
+    return null;
+  }
+  if(bytes.length > INVITE_MAX_SIGNATURE_BYTES) { return null; }
+  return bytes;
+}
+
+// 在這台裝置簽名欄（關主當面簽）：簽完當下就存——程序單會分好幾天跑，只放在畫布上關掉網頁就沒了。
+// segmentValues＝前端此刻的答案 [{id, value}]，伺服器只取這一關那一段算雜湊。
+// 主鍵一律來自 token；清除簽名走既有的 revokeInvite（force）
+function saveFieldSignature(referSSID, recordSSID, token, columnID, blobDataURL, segmentValues) {
+  return logged_('saveFieldSignature', () => {
+    if(!draftEnabled_()) { return { success: false, message: "暫存試算表沒有設定，簽名欄位無法使用，請聯絡問卷管理者" }; }
+    let claims = authByToken_(referSSID, token);
+    if(claims === false) { return { success: false, tokenExpired: true, message: "登入已逾時，請重新驗證身分" }; }
+    let listRow = listRowFor_(referSSID, recordSSID);
+    if(listRow === null) { return { success: false, message: "找不到這份表單" }; }
+    let now = (new Date()).getTime();
+    let dueDate = parseInt(listRow[3].toString());
+    if(now > dueDate || listRow[13].toString().trim() === "否") {
+      return { success: false, message: "表單已關閉或過期，無法簽名" };
+    }
+    let signMode = signModeOf_(listRow);
+    if(!isFieldSignMode_(signMode)) { return { success: false, message: "這份表單不是在欄位上簽名的模式" }; }
+    let headers = getHeaders(referSSID);
+    let signColumns = signColumnsOf_(headers);
+    let signColumn = _.find(signColumns, (column) => column.id === columnID);
+    if(signColumn === undefined) { return { success: false, message: "這份表單沒有這個簽名欄" }; }
+    let bytes = decodeSignaturePng_(blobDataURL);
+    if(bytes === null) { return { success: false, message: "簽名格式錯誤或圖片過大，請清除後重簽" }; }
+    let segmentHash = signSegmentHash_(signSegmentIds_(headers, columnID), signValueMapOf_(segmentValues));
+    let lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      let sheet = inviteSheet_();
+      let userInvites = latestInvites_(sheet).filter((inv) => {
+        return inv.referSSID === referSSID && inv.primaryValue === claims.pkey;
+      });
+      let gateError = fieldSignGateError_(signMode, signColumns, userInvites, columnID, now);
+      if(gateError !== "") { return { success: false, message: gateError }; }
+      let existing = _.find(userInvites, (inv) => inv.signName === columnID);
+      let status = inviteStatusFor_(existing, now);
+      if(status === 'signed') {
+        return { success: false, status: 'signed', message: "這一關已經簽過名了；要重簽請先按「清除簽名」" };
+      }
+      if(status === 'pending') {
+        return { success: false, status: 'pending', message: "這一關已經寄出遠端簽名邀請；要在這台裝置簽，請先撤回邀請" };
+      }
+      let folder = DriveApp.getFolderById(appProperties.getProperty('universalStorageID'));
+      let writtenFile = folder.createFile(Utilities.newBlob(bytes, 'image/png', signColumn.name));
+      writtenFile.setName("[" + writtenFile.getId() + "]" + listRow[0].toString().trim() + claims.pkey + "的" + signColumn.name + "簽名");
+      sheet.appendRow(inviteRowOf_({
+        token: LOCAL_SIGN_TOKEN,
+        referSSID: referSSID,
+        recordSSID: recordSSID,
+        primaryValue: claims.pkey,
+        signName: columnID,
+        email: '',
+        expireAt: dueDate,
+        status: 'signed',
+        fileID: writtenFile.getId(),
+        createdAt: existing === undefined ? now : existing.createdAt,
+        updatedAt: now,
+        otpHash: '',
+        otpExpireAt: 0,
+        otpAttempts: 0,
+        segmentHash: segmentHash
+      }));
+    } finally {
+      lock.releaseLock();
+    }
+    return { success: true };
+  });
+}
+
 function writeRecord(referSSID, recordSSID, token, record, accept, signatures, email) {
   return logged_('writeRecord', () => writeRecord_(referSSID, recordSSID, token, record, accept, signatures, email),
     { referSSID: referSSID, token: token });
@@ -2466,6 +2696,9 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
   let pdfThrottled = null;
   // 號碼欄（Phase 33）這次給使用者看的號碼；沒有號碼欄＝""
   let ticketNumber = "";
+  // 簽名欄位（Phase 32）比對用的答案：要在下方迴圈改寫 data.value（例如留空換成「不提供資料」）之前取，
+  // 簽名當下算雜湊用的也是前端原樣的值
+  let submittedValues = signValueMapOf_(record);
   let currentSheet = _.filter(listArr, (sheet) => {
     if(sheet[1].toString().trim() === referSSID) {
       if(sheet[2].toString().trim() === recordSSID) {
@@ -2522,7 +2755,8 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
             let column = columns[0];
             // 號碼欄（Phase 33）：值由伺服器在下方 assignTicketColumns_ 產生，前端傳什麼都不理，
             // 也不套必填／可空／格式檢查
-            if(isTicketColumn_(column)) { continue; }
+            // 簽名欄（Phase 32）同理：值是伺服器從 _invites 查出的簽名檔 fileID，在下方裁決
+            if(isTicketColumn_(column) || isSignColumn_(column)) { continue; }
             if(column.nullable) {
               let emptyFound = false;
               if(/F/.test(column.type)) {
@@ -2781,7 +3015,9 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
           primaryData = claims.pkey;
           let signatureIDs = [];
           let csvOutput = "";
-          if(currentSheet.length > 0) {
+          let signMode = currentSheet.length > 0 ? signModeOf_(currentSheet[0]) : SIGN_MODE_TRADITIONAL;
+          // 簽名欄位模式不看 G 欄格名（檢查器會把兩者並用標成錯誤）；簽名改在下方逐欄裁決
+          if(currentSheet.length > 0 && !isFieldSignMode_(signMode)) {
             let requiredNames = currentSheet[0][6].toString().trim() === "" ? [] : currentSheet[0][6].toString().trim().split(";");
             if(requiredNames.length > 0) {
               // 每格簽名來源由伺服器裁決：邀請列 signed → 用列上 fileID（前端沒有傳 fileID
@@ -2813,6 +3049,31 @@ function writeRecord_(referSSID, recordSSID, token, record, accept, signatures, 
                     csvOutput += "你的簽名("+(i+1)+"/"+resolved.length+")： "+ writtenFile.getUrl() + "\n";
                     writtenFile.setName("[" + writtenFile.getId() + "]" + currentSheet[0][0].toString().trim() + primaryData + "的" + item.name + "簽名");
                     signatureIDs.push(writtenFile.getId());
+                  }
+                }
+              }
+            }
+          }
+          // 簽名欄位（Phase 32）：每一關都要簽好、而且那一段的答案跟簽名時一樣；fileID 從 _invites 查，前端沒有傳的通道
+          if(proceedWrite && isFieldSignMode_(signMode) && signColumnsOf_(headers).length > 0) {
+            if(!draftEnabled_()) {
+              proceedWrite = false;
+              errorLog.push("暫存試算表沒有設定，簽名欄位無法使用，請聯絡問卷管理者");
+            } else {
+              let fieldSign = resolveFieldSignatures_(headers, invitesForUser_(referSSID, primaryData), submittedValues, (new Date()).getTime());
+              if(fieldSign.errors.length > 0) {
+                proceedWrite = false;
+                errorLog = errorLog.concat(fieldSign.errors);
+              } else {
+                let signColumns = signColumnsOf_(headers);
+                for(let i=0; i<signColumns.length; i++) {
+                  let fileId = fieldSign.fileIds[signColumns[i].id];
+                  signColumns[i].value = fileId;
+                  // 回條信的連結取不到只少一行，不擋送出（同檔案欄）
+                  try {
+                    csvOutput += signColumns[i].name + "（簽名）： " + DriveApp.getFileById(fileId).getUrl() + "\n";
+                  } catch (err) {
+                    console.error('writeRecord receipt signature link failed: ' + (err.stack || err));
                   }
                 }
               }
@@ -3397,8 +3658,13 @@ function pdfValueMap_(ctx) {
     } else if(/P/.test(column.type)) {
       text = ctx.pkey.toString();
     } else if(isTicketColumn_(column)) {
-      // 號碼欄（Phase 33）：唯一會寫進紀錄表的 C 欄，從紀錄列取
+      // 號碼欄（Phase 33）：會寫進紀錄表的 C 欄（另一種是簽名欄 C-W），從紀錄列取
       text = pdfCellText_(recordRow[column.pos + 5], ctx.formatDate).replace(/📝/g, "");
+    } else if(isSignColumn_(column)) {
+      // 簽名欄（Phase 32）：紀錄格是簽名檔 fileID，{{欄位ID}} 直接插簽名圖
+      let fileId = pdfCellText_(recordRow[column.pos + 5], ctx.formatDate).trim();
+      map[column.id] = fileId === "" ? { text: "" } : { signFileId: fileId };
+      continue;
     } else if(/A|O|G/.test(column.type) || formatDetector('T', 'C', column)) {
       text = pdfCellText_(rosterRow[column.pos], ctx.formatDate).replace(/📝/g, "");
     }

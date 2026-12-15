@@ -52,10 +52,13 @@
           :id="'formfield-' + dataColumn.tid"
           :column="dataColumn"
           :column-db="columnDB"
-          :enable-modify="enableModify"
+          :enable-modify="enableModify && lockOf(dataColumn) === ''"
+          :lock-reason="lockOf(dataColumn)"
+          :sign-info="signInfoFor(dataColumn)"
           @query-pc="queryPC"
           @upload-file="uploadFile"
           @multi-select="multiSelect"
+          @sign-action="onSignAction"
         />
       </el-space>
       <template #footer>
@@ -123,8 +126,8 @@
     v-model="signatureDialog.show"
     direction="btt"
     size="100%"
-    :title="'簽名確認（本表單共需' + allSignNames.length + '組簽名）'">
-    <div class="drawer-flow-title">簽名確認（本表單共需{{ allSignNames.length }}組簽名）</div>
+    :title="signatureDrawerTitle">
+    <div class="drawer-flow-title">{{ signatureDrawerTitle }}</div>
     <SignatureToolbar
       :show-jwt="authToken !== ''"
       :remaining-time="remainingTime"
@@ -138,9 +141,18 @@
       @renew="handleRenewClick"
       @next="nextSignature()"
       @clear="clearSignature()"
-      @invite="inviteSlot(signatureTip)"
+      @invite="fieldSignColumn !== null ? inviteFieldSlot() : inviteSlot(signatureTip)"
       @refresh="refreshInviteStates()"
     />
+    <!-- 簽名欄位模式（Phase 32）：從欄位上的「簽名」打開，只簽這一關 -->
+    <el-alert v-if="fieldSignColumn !== null" :title="'請關主確認問卷內容後，在灰框內簽「' + fieldSignColumn.name + '」'" type="warning" show-icon :closable="false">
+      <template #default>
+        <div v-if="fieldSignColumn.content" style="font-size: 1.5em" v-html="HTMLConverter(fieldSignColumn.content)"></div>
+        <span style="font-size: 1.2em">
+          簽完會立刻存起來，這一關的內容隨即鎖住（要修改得先清除簽名、再請關主重簽）。簽名需親簽（或得到授權），否則可能違反刑法217條偽造署押罪
+        </span>
+      </template>
+    </el-alert>
     <el-alert title="簽名不得為空" type="error" show-icon v-if="emptySignatures.length > 0">
       <template #default>
         <span style="font-size: 1.5em">
@@ -148,7 +160,7 @@
         </span>
       </template>
     </el-alert>
-    <el-alert title="你已經提交過簽名了" type="warning" show-icon v-if="savedSignatures.length > 0">
+    <el-alert title="你已經提交過簽名了" type="warning" show-icon v-if="savedSignatures.length > 0 && fieldSignColumn === null">
       <template #default>
         <span style="font-size: 1.5em">
           以下是你提交過的簽名存檔，再次提交會洗掉舊的簽名喔！
@@ -215,7 +227,7 @@
         </el-card>
       </template>
       <template v-if="signatures.length > 0">
-        <el-alert :title="'你正在簽第' + (currentSignature + 1) + '組簽名，本機共' + signatures.length + '組'" type="warning" show-icon>
+        <el-alert v-if="fieldSignColumn === null" :title="'你正在簽第' + (currentSignature + 1) + '組簽名，本機共' + signatures.length + '組'" type="warning" show-icon>
           <template #default>
             <span style="font-size: 1.5em">
               <span style="font-weight: bold;">請在灰框內簽下「 {{ signatureTip }}」的簽名（需在本機簽{{ signatures.length }}組，這是第{{ currentSignature + 1 }}組）</span>，請注意，簽名需親簽（或得到授權），否則可能違反刑法217條偽造署押罪</span>
@@ -243,7 +255,13 @@
     </el-space>
     <template #footer>
       <div class="formFooter">
-        <div class="formFooter__buttons">
+        <div class="formFooter__buttons" v-if="fieldSignColumn !== null">
+          <el-button size="large" type="primary" v-on:click="closeFieldSign()" :disabled="inviteBusy">取消，回到問卷</el-button>
+          <el-button size="large" type="danger" v-on:click="confirmFieldSign()" :disabled="signatureSubmitStatus.isDisabled" :loading="inviteBusy">
+            {{ signatureSubmitStatus.isDisabled ? '簽名須佔簽名板的0.5%以上面積才可儲存' : '簽好了，儲存簽名' }}
+          </el-button>
+        </div>
+        <div class="formFooter__buttons" v-else>
           <el-button size="large" type="primary" v-on:click="reverseBody()">剛剛輸入的有誤，回去修改</el-button>
           <el-button size="large" type="danger" v-on:click="endSignature()" :disabled="signatureSubmitStatus.isDisabled">{{ signatureSubmitStatus.message }}</el-button>
         </div>
@@ -493,6 +511,7 @@
     ref="tempTransfer"
     :auth-db="authDB"
     :column-db="columnDB"
+    :locked-ids="lockedIds"
     :draft-keys="draftKeys"
     :sid="currentSID"
     :sheet-name="currentQuery"
@@ -557,6 +576,13 @@ import { markUserInput } from './utils/fieldSources';
 import { hasAnyDiff } from './utils/submitDiff';
 import { pdfResultKind, pdfTooFrequentMessage, submitPdfState, PDF_MESSAGES } from './utils/recordPdf';
 import { ticketRequiredMessage, submitTicketOf } from './utils/ticket';
+import {
+  isFieldSignMode,
+  isSignColumn,
+  fieldSignLayout,
+  answerValuesOf,
+  unsignedColumns,
+} from './utils/signFields';
 import { buildTempQueue, hasFilledData } from './utils/tempQueue';
 import { loadQueue, saveQueue, removeQueue, purgeLegacyEntry } from './utils/tempStorage';
 import { gasRun, plainClone } from './composables/useGasRpc';
@@ -721,6 +747,9 @@ const {
   refreshInvites,
   sendInvite: sendInviteRpc,
   revokeInvite: revokeInviteRpc,
+  saveFieldSignature: saveFieldSignatureRpc,
+  clearFieldSignature: clearFieldSignatureRpc,
+  resetInvites,
 } = useInvites({
   currentSheet: computed(() => currentSheet.value),
   authToken,
@@ -772,10 +801,169 @@ const expired = computed(() => {
 });
 
 // ===== 簽名邀請狀態（填寫者側） =====
-// 問卷設定的全部簽名格（邀請後 useSignatures 的 signatures 只剩本機簽的格，兩者要分開）
+// 問卷設定的全部簽名格（邀請後 useSignatures 的 signatures 只剩本機簽的格，兩者要分開）。
+// 簽名欄位模式（Phase 32）不用 G 欄格名（簽名改在欄位上簽），一律當沒有——送出流程就不會進簽名 drawer
 const allSignNames = computed(() => {
-  return currentSheet.value ? currentSheet.value.signatures : [];
+  if (!currentSheet.value || fieldSignMode.value) {
+    return [];
+  }
+  return currentSheet.value.signatures;
 });
+
+// ===== 簽名欄位（Phase 32，程序單）=====
+// 問卷列表 Q 欄＝寬鬆／嚴格：對照表單的簽名欄（C-W）在哪就在哪簽，簽完那一段鎖住。
+// 簽名狀態沿用 inviteStates（格名＝欄位 ID）；鎖住的題目與「簽名」能不能按由 fieldSignLayout 導出
+const fieldSignMode = computed(() => currentSheet.value !== null && isFieldSignMode(currentSheet.value.signMode));
+const signLayout = computed(() => {
+  if (!fieldSignMode.value) {
+    return { locks: {}, gates: {} };
+  }
+  return fieldSignLayout(columnDB.value, inviteStates.value, currentSheet.value.signMode);
+});
+const lockedIds = computed(() => Object.keys(signLayout.value.locks));
+// 正在簽的簽名欄（null＝簽名 drawer 是傳統模式的「送出前一次簽完」）
+const fieldSignColumn = ref(null);
+
+function lockOf(column) {
+  return signLayout.value.locks[column.id] || '';
+}
+
+function signInfoFor(column) {
+  if (!fieldSignMode.value || !isSignColumn(column)) {
+    return null;
+  }
+  const gate = signLayout.value.gates[column.id] || { status: 'none', canSign: false, reason: '' };
+  const state = inviteStateFor(column.id);
+  return {
+    status: gate.status,
+    source: state.source,
+    email: state.email,
+    expireAt: state.expireAt,
+    image: state.image,
+    canSign: gate.canSign && draftEnabled.value,
+    reason: draftEnabled.value ? gate.reason : '這份問卷沒有開啟線上暫存，無法在欄位上簽名，請聯絡問卷管理者',
+    readonly: viewOnly.value,
+    busy: inviteBusy.value,
+  };
+}
+
+const signatureDrawerTitle = computed(() => {
+  if (fieldSignColumn.value !== null) {
+    return '「' + fieldSignColumn.value.name + '」簽名';
+  }
+  return '簽名確認（本表單共需' + allSignNames.value.length + '組簽名）';
+});
+
+function scrollToColumn(column) {
+  const target = document.getElementById('formfield-' + column.tid);
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+async function onSignAction({ action, column }) {
+  if (action === 'sign') {
+    openFieldSign(column);
+  } else if (action === 'clear') {
+    await clearFieldSignatureRpc(column.id, column.name);
+  } else if (action === 'revoke') {
+    await revokeInviteRpc(column.id);
+  } else if (action === 'refresh') {
+    const endLoading = beginLoading('更新簽名狀態中');
+    try {
+      await refreshInvites();
+    } finally {
+      endLoading();
+    }
+  }
+}
+
+// 欄位上的「簽名」：上方的題目都要先通過檢查（關主不該簽到一半空白或格式錯的內容），再打開簽名 drawer。
+// 填寫 drawer 不關，簽完／取消回來還停在原本的位置
+function openFieldSign(column) {
+  const gate = signLayout.value.gates[column.id];
+  if (!gate || !gate.canSign || !draftEnabled.value) {
+    return;
+  }
+  const above = _.filter(columnDB.value, (item) => gate.aboveIds.includes(item.id));
+  for (const item of above) {
+    valField(item);
+  }
+  const errors = _.filter(above, (item) => item.status !== '');
+  if (errors.length > 0) {
+    ElMessage.error(
+      '「' + column.name + '」上方有' + errors.length + '題還沒填好或格式有誤，要先改好才能簽名，自動滑到第一題'
+    );
+    scrollToColumn(errors[0]);
+    return;
+  }
+  fieldSignColumn.value = column;
+  resetSignatures();
+  addSignatures([column.name]);
+  enableSignature.value = true;
+  emptySignatures.value = [];
+  signatureDialog.show = true;
+  nextTick(() => {
+    initSignaturePads();
+  });
+}
+
+function closeFieldSign() {
+  signatureDialog.show = false;
+  fieldSignColumn.value = null;
+  enableSignature.value = false;
+  emptySignatures.value = [];
+  resetSignatures();
+}
+
+async function confirmFieldSign() {
+  const column = fieldSignColumn.value;
+  if (column === null) {
+    return;
+  }
+  if (findEmptySignatures().length > 0) {
+    emptySignatures.value = [column.name];
+    return;
+  }
+  const blob = collectSignatures()[0].blob;
+  const ok = await saveFieldSignatureRpc(column.id, blob, answerValuesOf(columnDB.value));
+  if (ok) {
+    closeFieldSign();
+    ElMessage.success('「' + column.name + '」已簽名，這一關的內容已鎖住');
+    nextTick(() => scrollToColumn(column));
+  }
+}
+
+// 簽名 drawer 工具列的「遠端簽名」（欄位模式）：寄給這一關的關主，對方簽完之前這一段鎖住
+async function inviteFieldSlot() {
+  const column = fieldSignColumn.value;
+  if (column === null) {
+    return;
+  }
+  let email;
+  try {
+    const answer = await drawerPrompt(
+      '關主會收到含邀請碼的 Email（信裡不附網址，請自行把本表單網址告知對方）。' +
+        '對方看到的是你現在填的內容；在對方簽完之前，這一關的內容會鎖住。',
+      '邀請關主遠端簽「' + column.name + '」',
+      {
+        confirmButtonText: '寄出邀請信',
+        cancelButtonText: '取消',
+        inputPlaceholder: '關主的 Email',
+        inputPattern: /^\S+@\S+\.\S+$/,
+        inputErrorMessage: 'Email 格式錯誤',
+        size: '60%',
+      }
+    );
+    email = answer.value;
+  } catch {
+    return;
+  }
+  const ok = await sendInviteRpc(column.id, email.toString().trim(), answerValuesOf(columnDB.value));
+  if (ok) {
+    closeFieldSign();
+  }
+}
 
 function inviteStateFor(name) {
   return inviteStates.value[name] || { status: 'none' };
@@ -1178,6 +1366,31 @@ async function authMod() {
     valField(ignoreCDB[i]);
   }
   if (!checkData()) {
+    // 簽名欄位模式（Phase 32）：每一關都要簽好才能送出。先更新一次狀態（遠端關主可能剛簽完）
+    if (fieldSignMode.value) {
+      if (draftEnabled.value) {
+        submitChecking.value = true;
+        const endLoading = beginLoading('查詢簽名狀態中');
+        try {
+          await refreshInvites();
+        } finally {
+          submitChecking.value = false;
+          endLoading();
+        }
+      }
+      const unsigned = unsignedColumns(columnDB.value, inviteStates.value);
+      if (unsigned.length > 0) {
+        ElMessage.error(
+          '還有' +
+            unsigned.length +
+            '關沒簽好：' +
+            unsigned.map((column) => '「' + column.name + '」').join('') +
+            '，每一關都簽好才能送出，自動滑到第一關'
+        );
+        scrollToColumn(unsigned[0]);
+        return;
+      }
+    }
     // Phase 23：驗證過了先看一眼差異——與上次送出（沒送過就跟系統值）比，有差異才彈 drawer；
     // 零差異不打擾，直接進原本的簽名／確認流程
     if (hasAnyDiff(ignoreCDB, 'last')) {
@@ -1501,9 +1714,10 @@ async function loginView() {
           columnDB.value = _.filter(columns, (column) => {
             return /F|C|G/.test(column.type);
           });
-          if (sheet[0].randomQ) {
+          // 亂數欄位；簽名欄位模式（Phase 32）不亂數——簽名欄的位置就是它擔保哪一段的依據
+          if (sheet[0].randomQ && !isFieldSignMode(sheet[0].signMode)) {
             columnDB.value = _.shuffle(columnDB.value);
-          } //亂數欄位
+          }
           prepareColumnsForDisplay(columnDB.value, storedQueue);
           clearUploadErrors(); // 上一輪留下的上傳錯誤訊息不帶進這次填寫
           loginDialog.show = false;
@@ -1519,6 +1733,11 @@ async function loginView() {
           draftEnabled.value = sheet[0].draftEnabled === true;
           if (draftEnabled.value && !viewOnly.value) {
             checkOnlineDraft(sheet[0]);
+          }
+          // 簽名欄位（Phase 32）：一登入就要知道哪幾關簽了（決定哪些題目鎖住）
+          resetInvites();
+          if (isFieldSignMode(sheet[0].signMode) && draftEnabled.value) {
+            refreshInvites();
           }
         }
       } catch (err) {
@@ -1538,6 +1757,7 @@ function handleTokenExpired() {
   authToken.value = '';
   columnDialog.show = false;
   signatureDialog.show = false;
+  fieldSignColumn.value = null;
   confirmDialog.show = false;
   diffDrawer.show = false;
   loginDialog.show = true;
@@ -1580,7 +1800,8 @@ async function sendMod() {
       return sheet.id === currentSID.value;
     });
     if (currentSheet.length > 0) {
-      let signatureBlobs = collectSignatures();
+      // 簽名欄位模式的簽名早就存在後端了，送出不帶任何簽名圖
+      let signatureBlobs = fieldSignMode.value ? [] : collectSignatures();
       uploadStatus.value = true;
       const endLoading = beginLoading('資料上傳中');
       try {
