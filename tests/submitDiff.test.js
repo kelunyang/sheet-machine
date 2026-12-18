@@ -152,3 +152,18 @@ describe('buildFileComparison：檔案欄前後對照', () => {
     expect(rows[0].after).toEqual({ kind: 'new', url: 'https://drive/new' });
   });
 });
+
+describe('檔案欄宣告「無資料」', () => {
+  const declared = (lastInput) => [
+    { id: 'doc', name: '證明', type: 'F', format: 'F', content: '', noneable: true, value: '無資料', savedContent: '', lastInput },
+  ];
+
+  it('不當成新上傳；上次也沒檔案就不算差異', () => {
+    expect(buildFileComparison(declared(undefined), 'last')[0].after.kind).toBe('none');
+    expect(hasAnyDiff(declared(undefined), 'last')).toBe(false);
+  });
+
+  it('上次有檔案、這次改宣告無資料：算差異', () => {
+    expect(hasAnyDiff(declared('https://drive.example/view/FID'), 'last')).toBe(true);
+  });
+});

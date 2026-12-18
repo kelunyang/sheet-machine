@@ -1,6 +1,6 @@
 // 送出前差異對照（Phase 23）：把「這次要送出的答案」與基準（上次送出／系統值）各組成一段純文字，
 // 交給 DiffText 元件逐行 diff；檔案欄不進文字（比不了內容），另走前後連結對照。全部是純函數。
-import { formatDetector } from './columnRules';
+import { formatDetector, noneDeclared } from './columnRules';
 import { isFileField, stripMark } from './fieldSources';
 import { REUSE_LAST_FILE } from './sentinels';
 
@@ -65,7 +65,7 @@ export function buildFileComparison(columns, mode) {
     let after = { kind: 'none', url: '' };
     if (column.value === REUSE_LAST_FILE) {
       after = { kind: 'reuse', url: normalize(column.lastInput) };
-    } else if (normalize(column.value) !== '') {
+    } else if (normalize(column.value) !== '' && !noneDeclared(column)) {
       after = { kind: 'new', url: normalize(column.uploadUrl) };
     }
     return { name: column.name, beforeUrl: beforeUrl, after: after };
@@ -80,6 +80,10 @@ export function hasAnyDiff(columns, mode) {
   if (textDiff) return true;
   // 檔案欄：只有「這次有新上傳」算差異——沿用舊檔的哨兵是「維持原狀」的宣告，不算
   return fileColumns(columns).some((column) => {
+    // 宣告「無資料」＝這次沒有檔案：基準原本有檔案才算差異（登入時會自動回填，不能每次都算）
+    if (noneDeclared(column)) {
+      return normalize(mode === 'saved' ? column.savedContent : column.lastInput) !== '';
+    }
     return normalize(column.value) !== '' && column.value !== REUSE_LAST_FILE;
   });
 }

@@ -174,10 +174,15 @@ function loadGas({
       },
     }),
     getFileById: (id) => {
+      // 真的 Drive 收到不像 ID 的字串會丟例外（「無資料」曾因此讓人登不進來）
+      if (!/^[\w-]+$/.test(id)) throw new Error('檔案或資料夾 ID 無效：' + id);
       if (driveReadFails) throw new Error('Service error: Drive');
       return { getUrl: () => 'https://drive.example/view/' + id };
     },
-    searchFiles: () => ({ hasNext: () => false }),
+    searchFiles: () => {
+      if (driveReadFails) throw new Error('Service error: Drive');
+      return { hasNext: () => false };
+    },
   };
   const factory = new Function(
     'LodashGS',
@@ -191,7 +196,7 @@ function loadGas({
     'Session',
     'CacheService',
     `${source}\n;return {
-      issueToken_, writeRecord_, saveFile_, deriveDraftKey_,
+      issueToken_, readRecord_, writeRecord_, saveFile_, deriveDraftKey_,
       latestRecordRowFor_, resolveReuseFileId_, fileLogHasUpload_, appendFileLog_,
       REUSE_LAST_FILE_SENTINEL, FILE_HEADER, FILE_SHEET_NAME,
       logged_, writeRecord, ERROR_HEADER
@@ -529,5 +534,51 @@ describe('回條信的檔案連結取不到，不擋送出（2026-10-12）', () 
     expect(ctx.sentMails.length).toBe(1);
     expect(ctx.sentMails[0][3]).toContain('連結暫時無法取得');
     expect(ctx.errorRows.length).toBe(0);
+  });
+});
+
+describe('檔案欄送出哨兵後再登入', () => {
+  const login = (gas) => gas.readRecord_(REFER, RECORD, [{ id: 'uid', value: PKEY }]);
+  const docOf = (res) => res.headers.find((h) => h.id === 'doc');
+
+  it.each([
+    ['D', '無資料', '無資料', '無資料'],
+    ['N', '', '不提供資料', ''],
+  ])('%s 欄位送出「%s」→ 落地「%s」，下次登入不會中斷', (flag, value, stored, refilled) => {
+    const original = referRows[7][1];
+    referRows[7][1] = flag;
+    try {
+      const ctx = loadGas();
+      expect(submit(ctx.gas, tokenFor(ctx.gas), value).status).toBe(true);
+      expect(ctx.recordRows[0][6]).toBe(stored);
+      const res = login(ctx.gas);
+      expect(res.token).toBeTruthy();
+      expect(docOf(res).lastInput).toBeUndefined();
+      expect(docOf(res).value).toBe(refilled); // 無資料要留著，按鈕才會維持按下
+    } finally {
+      referRows[7][1] = original;
+    }
+  });
+
+  it('Drive 讀不到（上次的檔案、簽名圖、名冊附檔）：照樣登入，只是少了連結和圖', () => {
+    const original = referRows[8][1];
+    referRows[8][1] = '名冊附檔';
+    try {
+      const row = makeRecordRow('GONE');
+      row[3] = 'SIGN_GONE';
+      const { gas } = loadGas({ recordRows: [row], driveReadFails: true });
+      const res = login(gas);
+      expect(res.token).toBeTruthy();
+      expect(res.signatures).toEqual([]);
+      expect(docOf(res).lastInput).toBeUndefined();
+      expect(docOf(res).value).toBe('');
+    } finally {
+      referRows[8][1] = original;
+    }
+  });
+
+  it('上次真的有檔案：照樣帶回連結', () => {
+    const { gas } = loadGas({ recordRows: [makeRecordRow('FID')] });
+    expect(docOf(login(gas)).lastInput).toBe('https://drive.example/view/FID');
   });
 });

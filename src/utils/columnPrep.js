@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import _ from 'lodash';
+import { noneDeclared } from './columnRules';
 import { filterMultiValue } from './fieldSources';
 
 // 登入後把後端回傳的 headers 整理成可顯示的欄位（App.vue 與 InviteeSignDialog 共用）：
@@ -44,7 +45,8 @@ export function prepareColumnsForDisplay(columns, currentAnsQueue) {
           column.uploadUrl = queue[fileColumnIndex].url;
           column.status = '';
           restored = true;
-        } else if (column.must) {
+        } else if (column.must && !noneDeclared(column)) {
+          // 上次已宣告「無資料」（後端回填）的不算缺檔案
           column.status = '請至少選擇一個檔案';
           fileDetect = true;
         }

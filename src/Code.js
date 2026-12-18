@@ -1515,6 +1515,17 @@ function signatureDataUrl_(fileID) {
   return 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes());
 }
 
+// 登入時讀 Drive 一律走這支：檔案（被刪、沒權限、Drive 偶發失敗）跟登入是兩回事，
+// 讀不到只少顯示一個連結／一張圖，不可以讓人登不進來（見 plan/issue.md）
+function readDriveForLogin_(label, fallback, reader) {
+  try {
+    return reader();
+  } catch (err) {
+    console.error('readRecord ' + label + ' failed: ' + (err.stack || err));
+    return fallback;
+  }
+}
+
 // ===== 登入防枚舉（Phase 21）：CacheService 即時防線 ＋ _logins 稽核日誌 =====
 // 主登入 authRecord 純比對名冊、web app 匿名 → 對低熵認證欄位可窮舉撞庫。GAS 拿不到 client IP，
 // 故只做「不會誤傷」的防護：per-帳號縱向鎖定（連錯冷卻）＋per-refer 橫向偵測（過閾值通知管理者、
@@ -1957,7 +1968,8 @@ function readRecord_(referSSID, recordSSID, auth) {
                 if(userRecord[3].toString() !== "") {
                   let signs = userRecord[3].toString().trim().split(";");
                   for(let i=0; i<signs.length; i++) {
-                    signatures.push(signatureDataUrl_(signs[i]));
+                    let image = readDriveForLogin_('signature', null, () => signatureDataUrl_(signs[i]));
+                    if(image !== null) { signatures.push(image); }
                   }
                 }
               }
@@ -1972,11 +1984,13 @@ function readRecord_(referSSID, recordSSID, auth) {
                     column.savedContent = "";
                     if(imgContent !== "") {
                       let storageID = column.content === "" ? appProperties.getProperty('universalStorageID') : column.content;
-                      let files = DriveApp.searchFiles('parents in "'+ storageID +'" and title contains "' + imgContent + '"');
-                      while(files.hasNext()) {
-                        let file = files.next();
-                        column.savedContent = file.getUrl();
-                      }
+                      readDriveForLogin_('C-F file', null, () => {
+                        let files = DriveApp.searchFiles('parents in "'+ storageID +'" and title contains "' + imgContent + '"');
+                        while(files.hasNext()) {
+                          let file = files.next();
+                          column.savedContent = file.getUrl();
+                        }
+                      });
                     }
                   } else if(/T/.test(column.format)) {
                     column.savedContent = userRows[0][column.pos].toString();
@@ -1993,20 +2007,23 @@ function readRecord_(referSSID, recordSSID, auth) {
                           let contentConfig = column.content.split(";");
                           if(contentConfig[3] !== "") { storageID = contentConfig[3]; }
                         }
-                        let files = DriveApp.searchFiles('parents in "'+ storageID +'" and title contains "' + fileContent + '"');
-                        while (files.hasNext()) {
-                          let file = files.next();
-                          column.savedContent = file.getUrl();
-                        }
+                        readDriveForLogin_('F-F roster file', null, () => {
+                          let files = DriveApp.searchFiles('parents in "'+ storageID +'" and title contains "' + userRows[0][column.pos].toString().trim() + '"');
+                          while (files.hasNext()) {
+                            let file = files.next();
+                            column.savedContent = file.getUrl();
+                          }
+                        });
                       } else {
                         column.savedContent = "";
                       }
                       if(userRecord !== undefined) {
                         if(userRecord[column.pos + 5] != null) {
                           fileContent = userRecord[column.pos + 5].toString().trim();
-                          if(fileContent !== "") {
-                            let file = DriveApp.getFileById(fileContent);
-                            column.lastInput = file.getUrl();
+                          // 「無資料」「不提供資料」是落地的哨兵、不是檔案 ID：當成上次沒有檔案，
+                          // 拿去 getFileById 會丟例外、整個人登不進來
+                          if(fileContent !== "" && !_.includes(PDF_KEEP_SENTINELS, fileContent)) {
+                            column.lastInput = readDriveForLogin_('last upload', undefined, () => DriveApp.getFileById(fileContent).getUrl());
                           } else {
                             column.lastInput = undefined;
                           }
@@ -2016,7 +2033,11 @@ function readRecord_(referSSID, recordSSID, auth) {
                       } else {
                         column.lastInput = undefined;
                       }
-                      column.value = "";
+                      // 上次宣告「無資料」的 D 欄位：哨兵回填到 value，按鈕維持按下（比照非檔案欄）
+                      let declaredNone = column.noneable && userRecord !== undefined
+                        && userRecord[column.pos + 5] != null
+                        && userRecord[column.pos + 5].toString().trim() === "無資料";
+                      column.value = declaredNone ? "無資料" : "";
                     } else {
                       if(userRecord !== undefined) {
                         if(userRecord[column.pos + 5] != null) {

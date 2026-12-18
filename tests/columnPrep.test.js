@@ -120,4 +120,16 @@ describe('prepareColumnsForDisplay', () => {
     expect(columns[0].value).toBe('y');
     expect(columns[0].content).toBe('x');
   });
+
+  it('必填檔案欄：上次宣告「無資料」的保留宣告、不標缺檔案；沒宣告的照標', () => {
+    const file = { format: 'F', must: true, noneable: true };
+    const columns = [
+      makeColumn({ ...file, value: '無資料' }),
+      makeColumn({ ...file, id: 'col2' }),
+    ];
+    prepareColumnsForDisplay(columns, []);
+    expect(columns[0].value).toBe('無資料');
+    expect(columns[0].status).toBe('');
+    expect(columns[1].status).toBe('請至少選擇一個檔案');
+  });
 });
