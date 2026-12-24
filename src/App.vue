@@ -583,6 +583,7 @@ import {
   answerValuesOf,
   unsignedColumns,
 } from './utils/signFields';
+import { postCodeOutcome } from './utils/postCode';
 import { buildTempQueue, hasFilledData } from './utils/tempQueue';
 import { loadQueue, saveQueue, removeQueue, purgeLegacyEntry } from './utils/tempStorage';
 import { gasRun, plainClone } from './composables/useGasRpc';
@@ -1595,27 +1596,22 @@ async function queryPC(pColumn) {
     }
   }
   try {
-    const pStr = await gasRun('queryPC', address);
+    const result = await gasRun('queryPC', currentSheet.value.refer, authToken.value, address);
     scriptError.value.message = '';
-    if (pStr !== '') {
-      let postCode = JSON.parse(pStr);
-      if (postCode !== undefined && postCode.zipcode !== undefined && postCode.zipcode !== '') {
-        if (parseInt(pConfig[0]) === 6) {
-          pColumn.value = postCode.zipcode6;
-        } else {
-          pColumn.value = postCode.zipcode.substring(0, parseInt(pConfig[0]));
-        }
-        pColumn.status = '';
-        markUserInput(pColumn); // 按鈕查回來的郵遞區號也算「你現在填的」
-      } else {
-        pColumn.value = '';
-        pColumn.status =
-          '找不到你提供的地址所屬的郵遞區號，請修正地址或者自己輸入（手動輸入後去點其他的欄位，本訊息即會消失）';
+    if (result && result.tokenExpired) {
+      handleTokenExpired();
+      return;
+    }
+    const { value, status, notice } = postCodeOutcome(result, parseInt(pConfig[0]));
+    pColumn.status = status;
+    if (value !== null) {
+      pColumn.value = value;
+    }
+    if (status === '') {
+      markUserInput(pColumn); // 按鈕查回來的郵遞區號也算「你現在填的」
+      if (notice) {
+        ElMessage.success({ message: notice, duration: 10000, showClose: true });
       }
-    } else {
-      pColumn.value = '';
-      pColumn.status =
-        '自動查詢郵遞區號服務異常或者是找不到你的地址，請自己上網查郵遞區號吧（手動輸入後去點其他的欄位，本訊息即會消失）';
     }
   } catch (err) {
     scriptError.value = err;

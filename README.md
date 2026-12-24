@@ -123,7 +123,7 @@ npm run gpush            # 複製 Code.js + dist/index.html 到 appscript/ 並 c
 
 **Web app 專案可以先跑一次 `setupScriptProperties()`**（Apps Script 編輯器選這支按「執行」，
 不用掛觸發器，只有部署帳號本人執行才會動作）：
-- 有預設值的 13 項直接補上（數值和程式內建預設一樣，補了行為不變，只是讓你在設定頁看得到、好調）。
+- 有預設值的 15 項直接補上（數值和程式內建預設一樣，補了行為不變，只是讓你在設定頁看得到、好調）。
 - **已經有值的一律不動**，重跑安全；三把密鑰（`jwtSecret`／`draftEncSecret`／`pdfNameSecret`）
   與 `loginScanCursor` 完全不碰。
 - 沒有預設值的 9 項（`listSheetID`、`systemTitle`、各種資料夾 ID…）不會亂填，
@@ -180,7 +180,9 @@ npm test           # Vitest 純函數測試（可離線）
 | `universalStorageID` | 檔案上傳欄位的**預設** Drive 資料夾 ID（欄位可各自覆寫） |
 | `pdfGenMax`／`pdfGenWindowMinutes` | （Phase 31）每人每份問卷產生 PDF 的次數上限（預設 10 次／360 分鐘）。保護全系統共用的「建立文件」每日額度；超過時送出照常，只是這次不產生，使用者之後到登入頁補拿。見 `plan/security.md` §2-1b |
 | `pdfFolderID` | （Phase 31）輸出 PDF 的存放資料夾 ID。問卷列表 P 欄有設範本、這裡沒設＝紀錄照常寫入但 PDF 產生失敗。管理者自行把資料夾開「知道連結可檢視」（與上傳檔資料夾同模型）；檔名是 HMAC、看不出是誰，要對照在編輯器執行 `listRecordPdfs()` |
-| `postCodeAPI` | 地址/郵遞區號查詢 API 的前綴 URL（地址型欄位呼叫，會接 `encodeURIComponent(地址)`） |
+| `postCodeAPI` | 地址/郵遞區號查詢 API 的前綴 URL（地址型欄位呼叫，會接 `encodeURIComponent(地址)`）。自架服務見 `../postcode`，填 `https://<網址>/zip?adrs=` |
+| `postCodeKey` | 查詢 API 的金鑰，以 `Authorization: Bearer` 標頭送出；未設＝不送（API 不需驗證時留空） |
+| `postCodeMax`／`postCodeWindowMinutes` | 每人每份問卷查郵遞區號的次數上限（預設 30 次／60 分鐘，窗口最長 360 分鐘） |
 | `announcement` | 問卷列表頁的重要公告（Markdown）；有設才顯示 |
 | `loadingGameDefault` | loading 小遊戲的預設值。設 `0`＝沒自己切過開關的使用者，等待時只看到一行進度文字（如「確認身分中…」）、不跳遊戲；設 `1` 或未設＝照常顯示遊戲。只改預設：使用者自己在卡片上切過開關就以使用者為準。見第五節 |
 | `boardFeedToken` | 電子紙看板饋送的共用權杖（**至少 32 字元的隨機字串**）。有設才開啟 `<web app 網址>?feed=board&token=<權杖>` 這個唯讀 JSON 端點：只列「開放填寫且未截止」的問卷（最急的前 4 份）的標題、登入提示、開始/截止時間與流程節點，**不含**任何試算表 ID 或信箱。未設或不足 32 字元＝端點關閉；**不會自動生成**（免得端點在沒人知道時被打開）。權杖錯、沒帶、端點關閉一律回 `{"ok":false}`。要停用就刪掉這筆、要換權杖就改值，即時生效 |

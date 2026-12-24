@@ -2109,9 +2109,58 @@ function getUserRow(referSSID, auth) {
   return [];
 }
 
-function queryPC(address) {
-  let postCodeAPI = UrlFetchApp.fetch(appProperties.getProperty('postCodeAPI') + encodeURIComponent(address.toString()));
-  return postCodeAPI.getContentText();
+// 查郵遞區號：每人每份問卷在窗口內最多查幾次（保護查詢服務的額度）。CacheService 存活上限 6 小時，窗口不能更長
+const POST_CODE_MAX_DEFAULT = 30;
+const POST_CODE_WINDOW_MINUTES_DEFAULT = 60;
+const POST_CODE_ADDRESS_MAX = 200;
+
+function postCodeMax_() { return positiveIntProp_('postCodeMax', POST_CODE_MAX_DEFAULT); }
+function postCodeWindowMs_() {
+  return Math.min(CACHE_TTL_MAX_SEC, positiveIntProp_('postCodeWindowMinutes', POST_CODE_WINDOW_MINUTES_DEFAULT) * 60) * 1000;
+}
+
+// 佔用一次查詢額度；可以查回 0，超過上限回還要等幾分鐘。不上鎖、cache 被驅逐＝歸零，取捨同 claimPdfGeneration_
+function claimPostCodeQuery_(referSSID, pkey, nowMs) {
+  let cache = CacheService.getScriptCache();
+  let key = 'pc_' + deriveDraftKey_('id', referSSID, pkey);
+  let state = null;
+  let raw = cache.get(key);
+  if(raw !== null) {
+    try { state = JSON.parse(raw); } catch { state = null; }
+  }
+  let windowMs = postCodeWindowMs_();
+  let decision = pdfGenDecision_(state, nowMs, postCodeMax_(), windowMs);
+  if(!decision.allowed) { return Math.max(1, Math.ceil(decision.retryMs / 60000)); }
+  cache.put(key, JSON.stringify(decision.next), Math.max(1, Math.ceil((decision.next.since + windowMs - nowMs) / 1000)));
+  return 0;
+}
+
+// web app 是匿名存取，這支會帶著金鑰替呼叫者打外部服務，所以一定要先驗登入 token。
+// 回 { ok, data } ／ { tokenExpired } ／ { retryMinutes }。
+// 失敗只記狀態碼或錯誤類型：UrlFetchApp 的錯誤訊息會帶完整網址＝地址，不能進執行紀錄或回傳前端
+function queryPC(referSSID, token, address) {
+  let claims = authByToken_(referSSID, token);
+  if(claims === false) { return { ok: false, tokenExpired: true }; }
+  let text = (address === null || address === undefined ? '' : address.toString()).slice(0, POST_CODE_ADDRESS_MAX);
+  if(text.trim() === '') { return { ok: true, data: {} }; }
+  let retryMinutes = claimPostCodeQuery_(referSSID, claims.pkey, (new Date()).getTime());
+  if(retryMinutes > 0) { return { ok: false, retryMinutes: retryMinutes }; }
+  let options = { muteHttpExceptions: true };
+  let apiKey = appProperties.getProperty('postCodeKey');
+  if(apiKey !== null && apiKey.toString().trim() !== '') {
+    options.headers = { Authorization: 'Bearer ' + apiKey.toString().trim() };
+  }
+  try {
+    let response = UrlFetchApp.fetch(appProperties.getProperty('postCodeAPI') + encodeURIComponent(text), options);
+    if(response.getResponseCode() !== 200) {
+      console.error('queryPC: 郵遞區號服務回應 HTTP ' + response.getResponseCode());
+      return { ok: false };
+    }
+    return { ok: true, data: JSON.parse(response.getContentText()) };
+  } catch (err) {
+    console.error('queryPC: 郵遞區號服務連線或格式錯誤（' + err.name + '）');
+    return { ok: false };
+  }
 }
 
 function publicHeader(referSSID) {
@@ -4307,6 +4356,8 @@ function scriptPropertyDefaults_() {
     loginScanDistinctThreshold: LOGIN_SCAN_DISTINCT_THRESHOLD_DEFAULT,
     pdfGenMax: PDF_GEN_MAX_DEFAULT,
     pdfGenWindowMinutes: PDF_GEN_WINDOW_MINUTES_DEFAULT,
+    postCodeMax: POST_CODE_MAX_DEFAULT,
+    postCodeWindowMinutes: POST_CODE_WINDOW_MINUTES_DEFAULT,
     loadingGameDefault: 1
   };
 }
@@ -4320,6 +4371,7 @@ function scriptPropertyManual_() {
     universalStorageID: '有檔案上傳欄才要：上傳檔的預設 Drive 資料夾 ID',
     pdfFolderID: '有問卷開輸出 PDF 才要：PDF 存放資料夾 ID',
     postCodeAPI: '有地址欄才要：地址查詢 API 前綴 URL',
+    postCodeKey: '地址查詢 API 要驗證才要：金鑰（以 Authorization: Bearer 標頭送出；未設＝不送）',
     announcement: '選填：問卷列表頁公告（Markdown）',
     securityAlertEmail: '建議設：登入掃描警報收件信箱（未設寄觸發器擁有者）',
     draftBackupFolderID: '要跑 rebuildDraftSpreadsheet 才要：備份資料夾 ID',

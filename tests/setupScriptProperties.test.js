@@ -33,6 +33,7 @@ function loadGas(store = {}, session) {
       scriptPropertySetupPlan_, setupScriptProperties,
       loginFailMax_, loginCooldownMs_, scanAlertThreshold_, scanAlertWindowSec_, scanAlertCooldownSec_,
       pdfGenMax_, pdfGenWindowMs_, inviteTtlMs_, fileLogRetentionMs_, draftRebuildMinRows_,
+      postCodeMax_, postCodeWindowMs_,
       loadingGameDefaultOff_, positiveIntProp_,
       LOGIN_SCAN_FAIL_THRESHOLD_DEFAULT, LOGIN_SCAN_DISTINCT_THRESHOLD_DEFAULT
     };`
@@ -64,22 +65,22 @@ describe('ScriptProperties 清單完整性', () => {
     for (const m of source.matchAll(/getProperty\('(\w+)'\)/g)) read.add(m[1]);
     for (const m of source.matchAll(/positiveIntProp_\('(\w+)'/g)) read.add(m[1]);
     expect([...read].sort()).toEqual([...registered].sort());
-    expect(read.size).toBe(28);
+    expect(read.size).toBe(31);
   });
 });
 
 describe('scriptPropertySetupPlan_', () => {
   const { gas } = loadGas();
 
-  it('全新專案：補 13 項預設值（全是字串），11 項列為待手動填', () => {
+  it('全新專案：補 15 項預設值（全是字串），12 項列為待手動填', () => {
     const plan = gas.scriptPropertySetupPlan_({});
-    expect(Object.keys(plan.fill)).toHaveLength(13);
+    expect(Object.keys(plan.fill)).toHaveLength(15);
     expect(Object.values(plan.fill).every((v) => typeof v === 'string')).toBe(true);
     expect(plan.fill.loginFailMax).toBe('5');
     expect(plan.fill.inviteTtlMinutes).toBe('10080');
     expect(plan.fill.loadingGameDefault).toBe('1');
     expect(plan.kept).toEqual([]);
-    expect(plan.missing).toHaveLength(11);
+    expect(plan.missing).toHaveLength(12);
     expect(plan.missing).toContain('listSheetID');
   });
 
@@ -128,6 +129,8 @@ describe('補上預設值後行為不變', () => {
       inviteTtlMs: gas.inviteTtlMs_(),
       fileLogRetentionMs: gas.fileLogRetentionMs_(),
       draftRebuildMinRows: gas.draftRebuildMinRows_(),
+      postCodeMax: gas.postCodeMax_(),
+      postCodeWindowMs: gas.postCodeWindowMs_(),
       loadingGameOff: gas.loadingGameDefaultOff_(),
     };
   }
