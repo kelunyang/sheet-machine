@@ -1198,9 +1198,14 @@ function sendInvite(referSSID, recordSSID, token, signName, email, force, segmen
     } finally {
       lock.releaseLock();
     }
-    // 寄邀請信（在鎖外，寄信慢）；信只含純文字邀請碼 + 到期時間，
-    // 刻意不放 script.google.com 連結——GAS 網址是釣魚重災區，outlook.com 等會無聲丟棄整封信；
-    // 網站網址請受邀者向填寫者索取（?token= 直連入口仍保留，可由填寫者自行分享）
+    // 寄邀請信（在鎖外，寄信慢）：純文字邀請碼 + 到期時間；網站網址只在管理者設了 siteUrl 才放。
+    // 不自動改用 getScriptURL()——script.google.com 是釣魚重災區，outlook.com 等會無聲丟棄整封信，
+    // 要不要放、放哪個網址由管理者決定。只放網站首頁，不帶 ?token=（邀請碼仍要自己貼）
+    let siteUrl = siteUrl_();
+    let siteGuide = siteUrl !== ""
+      ? "請開啟表單網站：\n" + siteUrl + "\n\n進入網站後選擇「我有簽名邀請碼」，貼上這組邀請碼：\n"
+      : "為了郵件安全，本信不附網址。請向邀請您的填寫者索取表單網站網址，\n" +
+        "開啟網站後選擇「我有簽名邀請碼」，貼上這組邀請碼：\n";
     let formTitle = listRow[0].toString().trim();
     let replyEmail = listRow[12].toString().trim();
     let systemTitle = appProperties.getProperty('systemTitle');
@@ -1209,8 +1214,7 @@ function sendInvite(referSSID, recordSSID, token, signName, email, force, segmen
       { referSSID: referSSID, type: 'invite', subject: inviteSubject, recipient: email, pkey: claims.pkey },
       [email, replyEmail, inviteSubject,
         "您好：\n" + maskString(claims.pkey) + " 邀請您在表單「" + formTitle + "」中簽署「" + signLabel + "」欄位。\n\n" +
-        "為了郵件安全，本信不附網址。請向邀請您的填寫者索取表單網站網址，\n" +
-        "開啟網站後選擇「我有簽名邀請碼」，貼上這組邀請碼：\n" + inviteToken + "\n\n" +
+        siteGuide + inviteToken + "\n\n" +
         "貼上邀請碼後，系統會再寄一組 6 位數的一次性驗證碼到這個信箱，\n" +
         "輸入驗證碼即可檢視問卷並簽名。\n\n" +
         "本邀請有效期限至：" + (new Date(expireAt)).toLocaleString() + "\n" +
@@ -4264,6 +4268,12 @@ function compareSheets(referSSID, recordSSID) {
   };
 }
 
+// 邀請信裡的網站網址（ScriptProperties siteUrl）；沒設或不是 http(s) 網址回空字串＝信裡不放
+function siteUrl_() {
+  let url = (appProperties.getProperty('siteUrl') || '').toString().trim();
+  return /^https?:\/\/\S+$/.test(url) ? url : "";
+}
+
 function getScriptURL() {
   return ScriptApp.getService().getUrl();
 }
@@ -4305,6 +4315,7 @@ function scriptPropertyManual_() {
   return {
     listSheetID: '必填：問卷列表試算表 ID',
     systemTitle: '必填：系統標題（瀏覽器分頁標題、信件主旨前綴）',
+    siteUrl: '選填：問卷網站網址，放進簽名邀請信（未設＝信裡不附網址）',
     draftSheetID: '選填：暫存試算表 ID（線上暫存、簽名邀請、登入/上傳/寄信稽核；永不對外分享）',
     universalStorageID: '有檔案上傳欄才要：上傳檔的預設 Drive 資料夾 ID',
     pdfFolderID: '有問卷開輸出 PDF 才要：PDF 存放資料夾 ID',
