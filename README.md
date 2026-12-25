@@ -126,7 +126,7 @@ npm run gpush            # 複製 Code.js + dist/index.html 到 appscript/ 並 c
 - 有預設值的 15 項直接補上（數值和程式內建預設一樣，補了行為不變，只是讓你在設定頁看得到、好調）。
 - **已經有值的一律不動**，重跑安全；三把密鑰（`jwtSecret`／`draftEncSecret`／`pdfNameSecret`）
   與 `loginScanCursor` 完全不碰。
-- 沒有預設值的 9 項（`listSheetID`、`systemTitle`、各種資料夾 ID…）不會亂填，
+- 沒有預設值的 13 項（`listSheetID`、`systemTitle`、各種資料夾 ID…）不會亂填，
   而是列在執行紀錄裡，照著手動填完即可。
 
 ### 5. 用「問卷管理」選單長出子表
@@ -186,6 +186,7 @@ npm test           # Vitest 純函數測試（可離線）
 | `announcement` | 問卷列表頁的重要公告（Markdown）；有設才顯示 |
 | `loadingGameDefault` | loading 小遊戲的預設值。設 `0`＝沒自己切過開關的使用者，等待時只看到一行進度文字（如「確認身分中…」）、不跳遊戲；設 `1` 或未設＝照常顯示遊戲。只改預設：使用者自己在卡片上切過開關就以使用者為準。見第五節 |
 | `boardFeedToken` | 電子紙看板饋送的共用權杖（**至少 32 字元的隨機字串**）。有設才開啟 `<web app 網址>?feed=board&token=<權杖>` 這個唯讀 JSON 端點：只列「開放填寫且未截止」的問卷（最急的前 4 份）的標題、登入提示、開始/截止時間與流程節點，**不含**任何試算表 ID 或信箱。未設或不足 32 字元＝端點關閉；**不會自動生成**（免得端點在沒人知道時被打開）。權杖錯、沒帶、端點關閉一律回 `{"ok":false}`。要停用就刪掉這筆、要換權杖就改值，即時生效 |
+| `progressFeedToken` | 闖關進度饋送的金鑰（**至少 32 字元的隨機字串，不要跟 `boardFeedToken` 相同**）。有設才開啟 `<web app 網址>?feed=progress&token=<金鑰>` 這個唯讀 JSON 端點，給現場大螢幕用：列出進行中的簽名欄位問卷，每個號碼走到哪一關。**只有號碼，不含**主鍵、姓名、信箱、答案；沒有號碼的人只給人數。需要 `draftSheetID`；結果快取 20 秒。未設或太短＝端點關閉。回應格式見 `plan/struct.md`「闖關進度饋送」 |
 | `siteUrl` | 問卷網站網址（`https://` 開頭），會放進**簽名邀請信**。未設或格式不對＝信裡不附網址，請受邀者向填寫者索取。注意：直接填 `script.google.com` 網址，outlook.com 等信箱可能把整封信當釣魚信無聲丟掉，建議先寄一封測試，或填學校網域的轉址 |
 | `inviteTtlMinutes` | 邀請碼有效期（**分鐘**），未設＝7 天（10080）；實際到期不晚於問卷截止 |
 | `draftBackupFolderID` | 離線重建暫存表（`rebuildDraftSpreadsheet()`）的備份資料夾 ID；未設不重建 |

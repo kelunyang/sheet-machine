@@ -22,6 +22,7 @@
 | 輸出 PDF 產生次數限制 | 31 | 拿有效 token 反覆送出，燒光全系統共用的「建立文件」每日額度（個人帳號 250 份） | `claimPdfGeneration_`（CacheService，每人每問卷 `pdfGenMax` 次／`pdfGenWindowMinutes`）；超過時送出照常、只是這次不產生 |
 | 輸出 PDF 檔名 HMAC | 31 | 從檔名反推主鍵（問卷 ID 對所有訪客公開，單純 hash 可窮舉：6 碼學號 100 萬種、身分證約 5.2 億種） | `pdfFileName_`＝HMAC(`pdfNameSecret`)；**只藏主鍵、不藏內容**——PDF 走連結分享，見 §2-1 與 issue.md |
 | 郵遞區號查詢限登入者 | — | `queryPC` 帶著金鑰替呼叫者打外部服務；不驗登入＝匿名訪客可借道濫用 | `authByToken_`＋`claimPostCodeQuery_`（CacheService，每人每問卷 `postCodeMax` 次／`postCodeWindowMinutes`）；金鑰 `postCodeKey` 只在後端；失敗只記狀態碼，不記地址 |
+| 闖關進度饋送 | — | 匿名可打的端點洩漏「誰走到哪一關」 | 獨立金鑰 `progressFeedToken`（未設＝關閉、定時比較、與看板分開）；輸出白名單只有號碼／關卡名稱／狀態／時間，沒號碼的人只給人數。金鑰在網址參數裡（GAS 讀不到請求標頭），**dashboard 要由自己的伺服器代打，不要把金鑰寫進瀏覽器端程式** |
 | v-html 消毒 | — | Markdown 欄位 XSS | `utils/markdown.js`（marked 輸出必過 DOMPurify） |
 | doGet 參數注入白名單 | 4/14 | `?token=`/`?sheet=` 注入 | regex 白名單＋JSON.stringify 雙保險 |
 

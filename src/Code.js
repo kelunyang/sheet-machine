@@ -8,6 +8,11 @@ function doGet(e) {
     return ContentService.createTextOutput(JSON.stringify(boardFeed_(e.parameter.token)))
       .setMimeType(ContentService.MimeType.JSON);
   }
+  // 闖關進度饋送 ?feed=progress：同一個模式、另一把金鑰（progressFeedToken）
+  if(e !== undefined && e !== null && e.parameter !== undefined && e.parameter.feed === 'progress') {
+    return ContentService.createTextOutput(JSON.stringify(progressFeed_(e.parameter.token)))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
   try {
     // 一定要用 createHtmlOutputFromFile（不走 template 引擎）：bundle 內含 <? 序列
     // （marked 的 regex），createTemplateFromFile().evaluate() 會把它當 scriptlet
@@ -281,7 +286,7 @@ function getQList_() {
 // 3. 輸出走白名單逐欄組新物件（boardFeedSheets_），getQList_ 物件裡的 record／refer／email
 //    一個都不帶出去——日後 getQList_ 加欄位也不會跟著漏（tests/boardFeed.test.js 鎖鍵名）
 const BOARD_FEED_MAX_SHEETS = 4; // 看板一份一個畫面輪播，再多一圈太久
-const BOARD_FEED_TOKEN_MIN_LENGTH = 32;
+const FEED_TOKEN_MIN_LENGTH = 32;
 
 // 定時比較：長度不同也跑完整圈，不因第一個不同的字元提早結束
 function constantTimeEquals_(given, expected) {
@@ -295,12 +300,12 @@ function constantTimeEquals_(given, expected) {
   return diff === 0;
 }
 
-function boardFeedTokenOk_(token) {
-  let expected = appProperties.getProperty('boardFeedToken');
-  expected = expected === null ? "" : expected.toString().trim();
+// expectedRaw＝ScriptProperties 讀出來的原值（未設是 null）。看板與進度兩支饋送共用比對邏輯、金鑰各自一把
+function feedTokenOk_(token, expectedRaw) {
+  let expected = expectedRaw === null || expectedRaw === undefined ? "" : expectedRaw.toString().trim();
   // 端點關閉時照樣跑一次比較（對空字串必不相等），三種失敗走同一條路
   let matched = constantTimeEquals_(token, expected);
-  return expected.length >= BOARD_FEED_TOKEN_MIN_LENGTH && matched;
+  return expected.length >= FEED_TOKEN_MIN_LENGTH && matched;
 }
 
 function unixSeconds_(ms) {
@@ -341,13 +346,128 @@ function boardFeedSheets_(lists, now) {
 }
 
 function boardFeed_(token) {
-  if(!boardFeedTokenOk_(token)) { return { ok: false }; }
+  if(!feedTokenOk_(token, appProperties.getProperty('boardFeedToken'))) { return { ok: false }; }
   try {
     let now = (new Date()).getTime();
     return { ok: true, generatedAt: unixSeconds_(now), sheets: boardFeedSheets_(getQList_(), now) };
   } catch (err) {
     // 細節只進 Stackdriver，對外只給代碼（堆疊可能帶試算表 ID）
     console.error('boardFeed failed: ' + (err.stack || err));
+    return { ok: false, error: 'internal' };
+  }
+}
+
+// ===== 闖關進度饋送（doGet ?feed=progress&token=…） =====
+// 給現場大螢幕的唯讀 JSON：進行中的簽名欄位問卷（Q 欄寬鬆／嚴格），誰（只用號碼表示）走到哪一關。
+// 1. 金鑰是 ScriptProperties progressFeedToken，與看板的 boardFeedToken 分開——一把外流不影響另一支；
+//    未設／太短＝端點關閉，不自動生成，錯誤回應同看板一律 {ok:false}
+// 2. **畫面是公開的**：只送號碼、關卡名稱、狀態、時間。主鍵、姓名、信箱、試算表 ID、簽名檔 ID、答案都不送；
+//    沒有號碼的人無法匿名表示，只給人數 unnumbered（tests/progressFeed.test.js 鎖鍵名與外洩）
+// 3. 純讀取：分頁不存在就當沒資料，不建分頁
+const PROGRESS_CACHE_KEY = 'progressFeed';
+const PROGRESS_CACHE_SEC = 20; // 多台螢幕同時輪詢也只讀一次試算表；代價是畫面最多慢這麼久
+
+// 純函數（可 vitest）：號碼＋簽名快照＋紀錄列 → 一份問卷的進度。
+// inviteList 要照 append 順序（後列勝出）；recordRows 是紀錄表的 A:C
+function progressSheet_(sheet, headers, ticketRows, inviteList, recordRows, now) {
+  let gates = signColumnsOf_(headers);
+  let gateIds = gates.map((column) => column.id);
+  let ticketColumn = _.find(headers, isTicketColumn_);
+  let source = ticketColumn === undefined ? null : ticketSourceRefer_(ticketColumn, sheet.refer);
+  let tickets = new Map(); // 主鍵 → 號碼；同一人只認第一列，同 findTicket_
+  if(source !== null) {
+    for(let i=0; i<ticketRows.length; i++) {
+      let pkey = pkeyFromCell_(ticketRows[i][2]);
+      if(ticketRows[i][1].toString() !== source || tickets.has(pkey)) { continue; }
+      tickets.set(pkey, {
+        ticket: formatTicket_(ticketRows[i][4].toString(), parseInt(ticketRows[i][5].toString(), 10)),
+        order: parseInt(ticketRows[i][0].toString(), 10)
+      });
+    }
+  }
+  let cells = new Map(); // 主鍵 → { 關卡ID: { latest, signedAt } }
+  for(let i=0; i<inviteList.length; i++) {
+    let inv = inviteList[i];
+    if(inv.referSSID !== sheet.refer || gateIds.indexOf(inv.signName) === -1) { continue; }
+    if(!cells.has(inv.primaryValue)) { cells.set(inv.primaryValue, {}); }
+    let person = cells.get(inv.primaryValue);
+    let cell = person[inv.signName] || { latest: null, signedAt: 0 };
+    cell.latest = inv;
+    // 送出後最後一列是 consumed、時間是送出時間，所以簽名時間要記 signed 那一列的
+    if(inv.status === 'signed') { cell.signedAt = inv.updatedAt; }
+    person[inv.signName] = cell;
+  }
+  let submitted = new Map(); // 主鍵 → 最後一次送出時間
+  for(let i=0; i<recordRows.length; i++) {
+    let at = parseInt(recordRows[i][0].toString(), 10);
+    let pkey = pkeyFromCell_(recordRows[i][2]);
+    if(pkey !== "" && at > 0) { submitted.set(pkey, at); }
+  }
+  let gateState = (cell) => {
+    if(cell === undefined) { return { status: 'none', at: 0 }; }
+    let status = inviteStatusFor_(cell.latest, now);
+    // consumed＝已隨送出用掉的簽名，對進度來說是「過了」
+    if(status === 'signed' || (status === 'consumed' && cell.latest.fileID !== "")) {
+      return { status: 'done', at: unixSeconds_(cell.signedAt) };
+    }
+    if(status === 'pending') { return { status: 'waiting', at: unixSeconds_(cell.latest.createdAt) }; }
+    return { status: 'none', at: 0 };
+  };
+  let people = Array.from(tickets.entries()).sort((a, b) => a[1].order - b[1].order).map((entry) => {
+    let person = cells.get(entry[0]) || {};
+    return {
+      ticket: entry[1].ticket,
+      ticketAt: unixSeconds_(entry[1].order),
+      gates: gateIds.map((id) => gateState(person[id])),
+      submittedAt: unixSeconds_(submitted.get(entry[0]) || 0)
+    };
+  });
+  let active = new Set(Array.from(cells.keys()).concat(Array.from(submitted.keys())));
+  return {
+    title: sheet.name,
+    endAt: unixSeconds_(sheet.dueDate),
+    gates: gates.map((column) => column.name),
+    people: people,
+    unnumbered: Array.from(active).filter((pkey) => !tickets.has(pkey)).length
+  };
+}
+
+function progressSheets_(now) {
+  let lists = _.filter(getQList_(), (item) => {
+    return isFieldSignMode_(item.signMode) && item.writeAllowed === true && now < item.dueDate;
+  });
+  if(lists.length === 0) { return []; }
+  let inviteSheet = SpreadsheetApp.openById(appProperties.getProperty('draftSheetID')).getSheetByName(INVITE_SHEET_NAME);
+  let lastInvite = inviteSheet === null ? 0 : inviteSheet.getLastRow();
+  let inviteList = lastInvite === 0 ? [] :
+    inviteSheet.getRange(1, 1, lastInvite, INVITE_SHEET_COLS).getValues().map(parseInviteRow_);
+  let tickets = ticketRows_();
+  return lists.map((item) => {
+    let recordSheet = SpreadsheetApp.openById(item.record).getSheets()[0];
+    let lastRecord = recordSheet.getLastRow();
+    let recordRows = lastRecord === 0 ? [] : recordSheet.getRange(1, 1, lastRecord, 3).getValues();
+    return progressSheet_(item, getHeaders(item.refer), tickets, inviteList, recordRows, now);
+  });
+}
+
+function progressFeed_(token) {
+  if(!feedTokenOk_(token, appProperties.getProperty('progressFeedToken'))) { return { ok: false }; }
+  try {
+    if(!draftEnabled_()) { return { ok: false, error: 'draftDisabled' }; }
+    let cache = CacheService.getScriptCache();
+    let cached = cache.get(PROGRESS_CACHE_KEY);
+    if(cached !== null) { return JSON.parse(decodeDraftPayload_(cached)); }
+    let now = (new Date()).getTime();
+    let result = { ok: true, generatedAt: unixSeconds_(now), sheets: progressSheets_(now) };
+    try {
+      // 壓縮後再存：CacheService 單筆上限 100KB，人多時 JSON 會超過
+      cache.put(PROGRESS_CACHE_KEY, encodeDraftPayload_(JSON.stringify(result)), PROGRESS_CACHE_SEC);
+    } catch (err) {
+      console.error('progressFeed cache failed: ' + (err.stack || err)); // 存不進去只是下次重讀
+    }
+    return result;
+  } catch (err) {
+    console.error('progressFeed failed: ' + (err.stack || err));
     return { ok: false, error: 'internal' };
   }
 }
@@ -4375,7 +4495,8 @@ function scriptPropertyManual_() {
     announcement: '選填：問卷列表頁公告（Markdown）',
     securityAlertEmail: '建議設：登入掃描警報收件信箱（未設寄觸發器擁有者）',
     draftBackupFolderID: '要跑 rebuildDraftSpreadsheet 才要：備份資料夾 ID',
-    boardFeedToken: '要開電子紙看板饋送（?feed=board）才要：至少 32 字元的隨機權杖（未設＝端點關閉，不會自動生成）'
+    boardFeedToken: '要開電子紙看板饋送（?feed=board）才要：至少 32 字元的隨機權杖（未設＝端點關閉，不會自動生成）',
+    progressFeedToken: '要開闖關進度饋送（?feed=progress）才要：至少 32 字元的隨機金鑰，不要跟 boardFeedToken 相同（未設＝端點關閉，不會自動生成）'
   };
 }
 

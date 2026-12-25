@@ -65,14 +65,14 @@ describe('ScriptProperties 清單完整性', () => {
     for (const m of source.matchAll(/getProperty\('(\w+)'\)/g)) read.add(m[1]);
     for (const m of source.matchAll(/positiveIntProp_\('(\w+)'/g)) read.add(m[1]);
     expect([...read].sort()).toEqual([...registered].sort());
-    expect(read.size).toBe(31);
+    expect(read.size).toBe(32);
   });
 });
 
 describe('scriptPropertySetupPlan_', () => {
   const { gas } = loadGas();
 
-  it('全新專案：補 15 項預設值（全是字串），12 項列為待手動填', () => {
+  it('全新專案：補 15 項預設值（全是字串），13 項列為待手動填', () => {
     const plan = gas.scriptPropertySetupPlan_({});
     expect(Object.keys(plan.fill)).toHaveLength(15);
     expect(Object.values(plan.fill).every((v) => typeof v === 'string')).toBe(true);
@@ -80,7 +80,7 @@ describe('scriptPropertySetupPlan_', () => {
     expect(plan.fill.inviteTtlMinutes).toBe('10080');
     expect(plan.fill.loadingGameDefault).toBe('1');
     expect(plan.kept).toEqual([]);
-    expect(plan.missing).toHaveLength(12);
+    expect(plan.missing).toHaveLength(13);
     expect(plan.missing).toContain('listSheetID');
   });
 

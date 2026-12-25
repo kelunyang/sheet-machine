@@ -469,6 +469,25 @@ primaryValue 落地帶 `📝` 前綴（2026-09-17，`inviteRowOf_` 加、`parseI
   繞過它改了內容會在送出時被擋。
 - 送出後簽名同樣 consumed，回來修改要重簽（同傳統模式）。
 
+### 闖關進度饋送（`?feed=progress`）
+
+簽名欄位模式簽完即存，所以不必等送出就能知道每個人走到哪。`progressFeed_` 唯讀合併 `_tickets`（號碼）、
+`_invites`（各關）、紀錄表 A:C（送出了沒），給現場大螢幕用。只列進行中（開放進入、未截止）的寬鬆／嚴格問卷。
+
+```json
+{ "ok": true, "generatedAt": 1797000000, "sheets": [ {
+  "title": "程序單", "endAt": 1797100000, "gates": ["第一關", "第二關"],
+  "people": [ { "ticket": "1214-001", "ticketAt": 1796990000, "submittedAt": 0,
+    "gates": [ { "status": "done", "at": 1796991000 }, { "status": "waiting", "at": 1796992000 } ] } ],
+  "unnumbered": 0 } ] }
+```
+
+- 時間一律 Unix 秒，0＝沒有。`people[].gates` 順序同 `gates`。
+- `status`：`none` 還沒簽（含清除過、邀請過期）、`waiting` 已寄遠端邀請等關主簽、`done` 已簽（at＝簽名時間；
+  離線重建只留最新快照，已送出的人重建後簽名時間會變 0）。全部 `done` 但 `submittedAt` 是 0＝忘了按送出。
+- `unnumbered`：有簽名或送出、但沒有號碼的人數（問卷沒有號碼欄時，所有人都算在這裡）。
+- 失敗：`{"ok":false}`（金鑰不對或沒開）、`error` 為 `draftDisabled`（沒設 draftSheetID）或 `internal`。
+
 ## 登入防枚舉（2026-07 Phase 21）
 
 draftSheetID 試算表除 `_draft`／`_invites` 外，Phase 21 再加 `_logins` 稽核分頁（純 append）。
