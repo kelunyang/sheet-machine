@@ -409,7 +409,7 @@ describe('issueInviteSession_（exp 三重封頂）', () => {
 });
 
 describe('sendInvite（發=重發=換email 同一支 upsert）', () => {
-  it('首次發邀請：appendRow 一列 pending、寄信只含驗證碼不含網址、記 emailLog', () => {
+  it('首次發邀請：appendRow 一列 pending、沒設 siteUrl 時信不含網址、記 emailLog', () => {
     const ctx = loadGasRpc();
     const token = ctx.gas.issueToken_(REFER, '測試生甲', Date.now());
     const result = ctx.gas.sendInvite(REFER, RECORD, token, '家長', 'user@example.com');
@@ -425,7 +425,7 @@ describe('sendInvite（發=重發=換email 同一支 upsert）', () => {
     // 名詞統一：64-hex 稱「邀請碼」，並預告會再寄 6 位數一次性驗證碼（OTP 二段驗證）
     expect(ctx.sentEmails[0].body).toContain('邀請碼');
     expect(ctx.sentEmails[0].body).toContain('一次性驗證碼');
-    // 信裡刻意不放任何網址（GAS 連結會觸發 outlook.com 等的釣魚過濾、整封被無聲丟棄）
+    // 沒設 siteUrl 就不放任何網址（GAS 連結會觸發 outlook.com 等的釣魚過濾、整封被無聲丟棄）
     expect(ctx.sentEmails[0].body).not.toContain('?token=');
     expect(ctx.sentEmails[0].body).not.toContain('http');
     // Phase 25：寄信登記進 _email 分頁（8 欄：ms/referSSID/type/subject/recipient/pkey/result/quotaLeft）
@@ -437,6 +437,22 @@ describe('sendInvite（發=重發=換email 同一支 upsert）', () => {
     expect(emailRow[4]).toBe('user@example.com'); // recipient
     expect(emailRow[5]).toBe('📝測試生甲'); // pkey（明文填寫者主鍵，帶 📝 防吃 0）
     expect(emailRow[6]).toBe('ok'); // result
+  });
+
+  it('有設 siteUrl：邀請信放網站網址（不帶 ?token=）；格式不對當沒設', () => {
+    const send = (siteUrl) => {
+      const ctx = loadGasRpc();
+      ctx.store.siteUrl = siteUrl;
+      const token = ctx.gas.issueToken_(REFER, '測試生甲', Date.now());
+      expect(ctx.gas.sendInvite(REFER, RECORD, token, '家長', 'user@example.com').success).toBe(true);
+      return { body: ctx.sentEmails[0].body, inviteToken: latestCell(ctx).token };
+    };
+    const { body, inviteToken } = send(' https://forms.example/survey ');
+    expect(body).toContain('\nhttps://forms.example/survey\n');
+    expect(body).toContain(inviteToken);
+    expect(body).not.toContain('?token=');
+    expect(body).not.toContain('不附網址');
+    expect(send('forms.example').body).toContain('本信不附網址');
   });
 
   it('重發：append 新 token 快照、舊 token superseded 失效', () => {

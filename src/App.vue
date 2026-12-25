@@ -677,8 +677,8 @@ const myStatusDrawerRef = ref(null); // MyStatusDrawer（查詢我填答了沒�
 const signaturePad = ref(null); // el-carousel
 const inviteeDialogRef = ref(null); // InviteeSignDialog
 
-// 受邀簽名者入口：首屏手動貼邀請碼（?token= 直連入口保留，但邀請信不再附連結
-// ——GAS 網址會觸發 outlook.com 等的釣魚過濾，連結由填寫者自行分享）。
+// 受邀簽名者入口：首屏手動貼邀請碼（?token= 直連入口保留，但邀請信不附直連連結
+// ——管理者設了 ScriptProperties siteUrl 時，信裡只放網站首頁網址）。
 // 邀請碼確認與 email OTP 驗證都在 inviteCodeDialog 同一個 drawer 內完成，
 // OTP 通過才開 InviteeSignDialog（開啟時問卷內容已就緒）
 const inviteCodeInput = ref('');
