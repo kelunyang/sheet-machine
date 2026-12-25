@@ -450,8 +450,15 @@ function progressSheets_(now) {
   });
 }
 
+// 手動開關：ScriptProperties progressFeedEnabled 填 1 才開，未設或其他值＝關
+function progressFeedEnabled_() {
+  return (appProperties.getProperty('progressFeedEnabled') || '').toString().trim() === '1';
+}
+
 function progressFeed_(token) {
   if(!feedTokenOk_(token, appProperties.getProperty('progressFeedToken'))) { return { ok: false }; }
+  // 排在快取之前，關掉立刻生效；金鑰對的人才看得到「關閉中」，dashboard 才分得出是關了還是金鑰錯
+  if(!progressFeedEnabled_()) { return { ok: false, error: 'disabled' }; }
   try {
     if(!draftEnabled_()) { return { ok: false, error: 'draftDisabled' }; }
     let cache = CacheService.getScriptCache();
@@ -4478,7 +4485,8 @@ function scriptPropertyDefaults_() {
     pdfGenWindowMinutes: PDF_GEN_WINDOW_MINUTES_DEFAULT,
     postCodeMax: POST_CODE_MAX_DEFAULT,
     postCodeWindowMinutes: POST_CODE_WINDOW_MINUTES_DEFAULT,
-    loadingGameDefault: 1
+    loadingGameDefault: 1,
+    progressFeedEnabled: 0
   };
 }
 
@@ -4496,7 +4504,7 @@ function scriptPropertyManual_() {
     securityAlertEmail: '建議設：登入掃描警報收件信箱（未設寄觸發器擁有者）',
     draftBackupFolderID: '要跑 rebuildDraftSpreadsheet 才要：備份資料夾 ID',
     boardFeedToken: '要開電子紙看板饋送（?feed=board）才要：至少 32 字元的隨機權杖（未設＝端點關閉，不會自動生成）',
-    progressFeedToken: '要開闖關進度饋送（?feed=progress）才要：至少 32 字元的隨機金鑰，不要跟 boardFeedToken 相同（未設＝端點關閉，不會自動生成）'
+    progressFeedToken: '要開闖關進度饋送（?feed=progress）才要，另外 progressFeedEnabled 要填 1：至少 32 字元的隨機金鑰，不要跟 boardFeedToken 相同（未設＝端點關閉，不會自動生成）'
   };
 }
 

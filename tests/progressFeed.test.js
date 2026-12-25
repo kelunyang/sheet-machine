@@ -1,7 +1,7 @@
 // 闖關進度饋送（doGet ?feed=progress）：
 // 1. 各關狀態：沒簽／等遠端／已簽／清除後重簽／送出後（consumed）仍算過關、時間是簽名時間
 // 2. 畫面公開：主鍵、姓名、信箱、試算表 ID、簽名檔 ID 都不能出現；沒號碼的人只給人數
-// 3. 金鑰與看板分開；錯誤、沒帶、未設、太短一律 {ok:false}
+// 3. 開關 progressFeedEnabled＝1 才開；金鑰與看板分開；錯誤、沒帶、未設、太短一律 {ok:false}
 // 4. 純讀取：分頁不存在不建；有快取就不再讀試算表
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -75,6 +75,7 @@ function load({ props = {}, lists = [listRow()], tickets, invites, records = [],
     listSheetID: 'LIST',
     draftSheetID: 'DRAFT',
     progressFeedToken: TOKEN,
+    progressFeedEnabled: '1',
     boardFeedToken: BOARD_TOKEN,
     ...props,
   };
@@ -144,7 +145,7 @@ function load({ props = {}, lists = [listRow()], tickets, invites, records = [],
     ...Object.keys(globals),
     `${source}\n;return { doGet, progressFeed_, boardFeed_ };`
   )(...Object.values(globals));
-  return { gas, stats };
+  return { gas, stats, store };
 }
 const feed = (options) => load(options).gas.progressFeed_(TOKEN);
 
@@ -299,6 +300,23 @@ describe('金鑰與快取', () => {
     expect(gas.progressFeed_(TOKEN)).toEqual(first);
     expect(stats.opens).toBe(opens);
     expect(gas.progressFeed_('wrong')).toEqual({ ok: false });
+  });
+
+  it('開關不是 1（未設、0、是）：金鑰對回 disabled、金鑰錯看不出開關狀態，都不讀試算表', () => {
+    for (const progressFeedEnabled of [null, '', '0', '是', 'true']) {
+      const { gas, stats } = load({ props: { progressFeedEnabled } });
+      expect(gas.progressFeed_(TOKEN)).toEqual({ ok: false, error: 'disabled' });
+      expect(gas.progressFeed_('wrong')).toEqual({ ok: false });
+      expect(stats.opens).toBe(0);
+    }
+  });
+
+  it('關掉立刻生效，不會繼續吐快取', () => {
+    const props = { progressFeedEnabled: '1' };
+    const { gas, store } = load({ props });
+    expect(gas.progressFeed_(TOKEN).ok).toBe(true);
+    store.progressFeedEnabled = '0';
+    expect(gas.progressFeed_(TOKEN)).toEqual({ ok: false, error: 'disabled' });
   });
 
   it('沒設暫存試算表：回 draftDisabled', () => {

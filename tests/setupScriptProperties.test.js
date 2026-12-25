@@ -65,16 +65,16 @@ describe('ScriptProperties 清單完整性', () => {
     for (const m of source.matchAll(/getProperty\('(\w+)'\)/g)) read.add(m[1]);
     for (const m of source.matchAll(/positiveIntProp_\('(\w+)'/g)) read.add(m[1]);
     expect([...read].sort()).toEqual([...registered].sort());
-    expect(read.size).toBe(32);
+    expect(read.size).toBe(33);
   });
 });
 
 describe('scriptPropertySetupPlan_', () => {
   const { gas } = loadGas();
 
-  it('全新專案：補 15 項預設值（全是字串），13 項列為待手動填', () => {
+  it('全新專案：補 16 項預設值（全是字串），13 項列為待手動填', () => {
     const plan = gas.scriptPropertySetupPlan_({});
-    expect(Object.keys(plan.fill)).toHaveLength(15);
+    expect(Object.keys(plan.fill)).toHaveLength(16);
     expect(Object.values(plan.fill).every((v) => typeof v === 'string')).toBe(true);
     expect(plan.fill.loginFailMax).toBe('5');
     expect(plan.fill.inviteTtlMinutes).toBe('10080');

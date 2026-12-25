@@ -486,7 +486,7 @@ primaryValue 落地帶 `📝` 前綴（2026-09-17，`inviteRowOf_` 加、`parseI
 - `status`：`none` 還沒簽（含清除過、邀請過期）、`waiting` 已寄遠端邀請等關主簽、`done` 已簽（at＝簽名時間；
   離線重建只留最新快照，已送出的人重建後簽名時間會變 0）。全部 `done` 但 `submittedAt` 是 0＝忘了按送出。
 - `unnumbered`：有簽名或送出、但沒有號碼的人數（問卷沒有號碼欄時，所有人都算在這裡）。
-- 失敗：`{"ok":false}`（金鑰不對或沒開）、`error` 為 `draftDisabled`（沒設 draftSheetID）或 `internal`。
+- 失敗：`{"ok":false}`（金鑰不對或沒開）、`error` 為 `disabled`（`progressFeedEnabled` 不是 1）、`draftDisabled`（沒設 draftSheetID）或 `internal`。
 
 ## 登入防枚舉（2026-07 Phase 21）
 
